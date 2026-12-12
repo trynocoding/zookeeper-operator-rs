@@ -3,8 +3,18 @@ use zk_api::{OperationStatus, ZookeeperCluster, ZookeeperClusterStatus};
 use zk_build::{ensemble_member, render_dynamic_seed, seed_members};
 
 use crate::{
-    Observation, allow_downtime_restart, operation_active, pod_id, pod_name, quorum, safe_stale_pod,
+    Observation, OperationKind, OperationPhase, allow_downtime_restart, operation_active, pod_id,
+    pod_name, quorum, safe_stale_pod,
 };
+
+/// One ZooKeeper reconfiguration step. Only this type executes a membership
+/// change, so the compiler rejects every other action at the call site
+/// instead of an `unreachable!()` at runtime.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MembershipChange {
+    Add(Member),
+    Remove(i32),
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -17,8 +27,7 @@ pub enum Action {
     ClearJoin,
     SaveRecovery,
     ClearRecovery,
-    AddMember(Member),
-    RemoveMember(i32),
+    ChangeMembership(MembershipChange),
     Rollout,
 }
 
@@ -61,7 +70,7 @@ impl Plan {
             && !cluster.spec.operation.stopped
             && matches!(
                 self.action,
-                Action::Resize | Action::Shrink | Action::AddMember(_) | Action::RemoveMember(_)
+                Action::Resize | Action::Shrink | Action::ChangeMembership(_)
             )
     }
 
@@ -135,7 +144,9 @@ pub fn plan_membership(cluster: &ZookeeperCluster, obs: &Observation, domain: &s
                 })
             {
                 return Plan::new(
-                    Action::AddMember(ensemble_member(cluster, domain, id)),
+                    Action::ChangeMembership(MembershipChange::Add(ensemble_member(
+                        cluster, domain, id,
+                    ))),
                     current,
                 );
             }
@@ -172,7 +183,7 @@ pub fn plan_membership(cluster: &ZookeeperCluster, obs: &Observation, domain: &s
     }
     let action = match current.cmp(&spec) {
         std::cmp::Ordering::Less => Action::SaveJoin,
-        std::cmp::Ordering::Greater => Action::RemoveMember(current),
+        std::cmp::Ordering::Greater => Action::ChangeMembership(MembershipChange::Remove(current)),
         std::cmp::Ordering::Equal => Action::None,
     };
     Plan::new(action, current)
@@ -183,7 +194,7 @@ pub fn should_prioritize_membership(
     obs: &Observation,
     plan: &Plan,
 ) -> bool {
-    cluster.status.operation.phase != "WaitingForApproval"
+    OperationPhase::parse(&cluster.status.operation.phase) != OperationPhase::WaitingForApproval
         && obs.config.is_some()
         && (plan.action == Action::SaveJoin
             || plan.action == Action::Resize && plan.replicas > obs.stateful_replicas())
@@ -193,15 +204,11 @@ pub fn should_prioritize_membership(
 /// Returns whether a requested membership step was deferred for an active upgrade.
 pub fn defer_membership(cluster: &ZookeeperCluster, obs: &Observation, plan: &mut Plan) -> bool {
     let operation = &cluster.status.operation;
-    if operation.type_ == "Upgrade"
+    if OperationKind::parse(&operation.type_) == OperationKind::Upgrade
         && operation_active(operation)
         && matches!(
             plan.action,
-            Action::SaveJoin
-                | Action::Resize
-                | Action::Shrink
-                | Action::AddMember(_)
-                | Action::RemoveMember(_)
+            Action::SaveJoin | Action::Resize | Action::Shrink | Action::ChangeMembership(_)
         )
         && !should_prioritize_membership(cluster, obs, plan)
     {
@@ -212,7 +219,7 @@ pub fn defer_membership(cluster: &ZookeeperCluster, obs: &Observation, plan: &mu
 }
 
 pub fn membership_operation_active(operation: &OperationStatus) -> bool {
-    operation_active(operation) && matches!(operation.type_.as_str(), "ScaleUp" | "ScaleDown")
+    operation_active(operation) && OperationKind::parse(&operation.type_).is_membership()
 }
 
 pub fn expected_membership(cluster: &ZookeeperCluster, obs: &Observation, domain: &str) -> bool {

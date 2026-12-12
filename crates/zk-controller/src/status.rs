@@ -15,8 +15,8 @@ use zk_api::{
 use zk_build::{REVISION_ANNOTATION, Resources, client_hostname, client_port, selector_labels};
 
 use crate::{
-    CONFIG_HASH_ANNOTATION, Observation, ZOOKEEPER_CONTAINER_NAME, annotation, is_pod_ready,
-    normalize_operation, operation_active, pod_id, pod_name, recovery_satisfied,
+    CONFIG_HASH_ANNOTATION, Observation, OperationPhase, ZOOKEEPER_CONTAINER_NAME, annotation,
+    is_pod_ready, normalize_operation, operation_active, pod_id, pod_name, recovery_satisfied,
     template_annotation,
 };
 
@@ -347,15 +347,16 @@ fn conditions(
         .is_some_and(|condition| condition.status == "True")
         || find_condition(previous, "Degraded")
             .is_some_and(|condition| condition.reason == "QuorumLost");
-    let (degraded, degraded_reason, degraded_message) = if op.phase == "Failed" {
-        (true, "OperationFailed", op.message.clone())
-    } else if !stopped && quorum_lost && !available {
-        (true, "QuorumLost", available_message)
-    } else if stopped {
-        (false, "Healthy", "cluster is stopped".into())
-    } else {
-        (false, "Healthy", "quorum is available".into())
-    };
+    let (degraded, degraded_reason, degraded_message) =
+        if OperationPhase::parse(&op.phase) == OperationPhase::Failed {
+            (true, "OperationFailed", op.message.clone())
+        } else if !stopped && quorum_lost && !available {
+            (true, "QuorumLost", available_message)
+        } else if stopped {
+            (false, "Healthy", "cluster is stopped".into())
+        } else {
+            (false, "Healthy", "quorum is available".into())
+        };
     set_condition(
         &mut conditions,
         condition(

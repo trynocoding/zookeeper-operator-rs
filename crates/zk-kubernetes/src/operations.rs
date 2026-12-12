@@ -24,6 +24,9 @@ use zk_controller::{
 
 use crate::{Error, code, name, namespace, uid};
 
+/// Read-modify-write attempts before a finalizer update gives up.
+const FINALIZER_ATTEMPTS: usize = 5;
+
 #[derive(Clone)]
 pub struct Kubernetes {
     pub(crate) client: Client,
@@ -89,7 +92,7 @@ impl Kubernetes {
             return Ok(None);
         };
         if !owned_object(&set.metadata, cluster) {
-            return Err(Error::Policy(format!(
+            return Err(Error::OwnershipConflict(format!(
                 "StatefulSet {name} is not controlled by {name}"
             )));
         }
@@ -165,45 +168,61 @@ impl Kubernetes {
     }
 
     pub async fn ensure_finalizer(&self, cluster: &ZookeeperCluster) -> Result<bool, Error> {
-        let mut finalizers = cluster.metadata.finalizers.clone().unwrap_or_default();
-        if finalizers.iter().any(|value| value == FINALIZER) {
-            return Ok(false);
-        }
-        finalizers.push(FINALIZER.into());
-        self.patch_finalizers(cluster, Some(finalizers)).await?;
-        Ok(true)
+        self.mutate_finalizer(cluster, true).await
     }
 
     pub async fn remove_finalizer(&self, cluster: &ZookeeperCluster) -> Result<(), Error> {
-        let Some(mut finalizers) = cluster.metadata.finalizers.clone() else {
-            return Ok(());
-        };
-        let before = finalizers.len();
-        finalizers.retain(|value| value != FINALIZER);
-        if before != finalizers.len() {
-            self.patch_finalizers(cluster, (!finalizers.is_empty()).then_some(finalizers))
-                .await?;
-        }
-        Ok(())
+        self.mutate_finalizer(cluster, false).await.map(|_| ())
     }
 
-    async fn patch_finalizers(
-        &self,
-        cluster: &ZookeeperCluster,
-        finalizers: Option<Vec<String>>,
-    ) -> Result<(), Error> {
+    /// Adds or removes only this operator's finalizer under a resourceVersion
+    /// precondition. A conflicting write re-reads the live object and
+    /// recomputes, so a finalizer appended concurrently by another controller
+    /// is never clobbered by a stale snapshot.
+    async fn mutate_finalizer(&self, cluster: &ZookeeperCluster, add: bool) -> Result<bool, Error> {
         let ns = namespace(&cluster.metadata)?;
         let name = name(&cluster.metadata)?;
-        let patch = json!({"metadata":{"finalizers":finalizers}});
-        self.namespaced::<ZookeeperCluster>(ns)
-            .patch(name, &PatchParams::default(), &Patch::Merge(patch))
-            .await?;
-        Ok(())
+        let api = self.namespaced::<ZookeeperCluster>(ns);
+        for attempt in 1..=FINALIZER_ATTEMPTS {
+            let live = api.get(name).await?;
+            let mut finalizers = live.metadata.finalizers.unwrap_or_default();
+            let present = finalizers.iter().any(|value| value == FINALIZER);
+            if present == add {
+                return Ok(false);
+            }
+            if add {
+                finalizers.push(FINALIZER.into());
+            } else {
+                finalizers.retain(|value| value != FINALIZER);
+            }
+            let version = live
+                .metadata
+                .resource_version
+                .as_deref()
+                .filter(|version| !version.is_empty())
+                .ok_or_else(|| {
+                    Error::Policy(format!("ZookeeperCluster {name} has no resourceVersion"))
+                })?;
+            // A stale merge patch returns 409; a JSON Patch test would return 422.
+            let patch = json!({"metadata": {
+                "resourceVersion": version,
+                "finalizers": (!finalizers.is_empty()).then_some(finalizers),
+            }});
+            match api
+                .patch(name, &PatchParams::default(), &Patch::Merge(patch))
+                .await
+            {
+                Ok(_) => return Ok(true),
+                Err(error) if code(&error) == Some(409) && attempt < FINALIZER_ATTEMPTS => continue,
+                Err(error) => return Err(error.into()),
+            }
+        }
+        unreachable!("the last attempt returns its API result")
     }
 
     pub async fn bootstrap_claims(&self, cluster: &ZookeeperCluster) -> Result<(), Error> {
         let ns = namespace(&cluster.metadata)?;
-        let guard = BootstrapClaims::new(cluster).map_err(Error::Policy)?;
+        let guard = BootstrapClaims::new(cluster).map_err(Error::InvalidConfiguration)?;
         let api = self.namespaced::<PersistentVolumeClaim>(ns);
         let labels = format_selector(selector_labels(cluster));
         for claim in api
@@ -211,13 +230,15 @@ impl Kubernetes {
             .await?
             .items
         {
-            guard.check_listed(&claim).map_err(Error::Policy)?;
+            guard
+                .check_listed(&claim)
+                .map_err(Error::OwnershipConflict)?;
         }
         for lookup in guard.lookups() {
             let claim = api.get_opt(&lookup.name).await?;
             guard
                 .check_one(&lookup, claim.as_ref())
-                .map_err(Error::Policy)?;
+                .map_err(Error::OwnershipConflict)?;
         }
         Ok(())
     }
@@ -232,7 +253,7 @@ impl Kubernetes {
         let api = self.namespaced::<PersistentVolumeClaim>(namespace(&cluster.metadata)?);
         for name in scale_up_claim_names(cluster, set, from, to) {
             if let Some(claim) = api.get_opt(&name).await? {
-                check_scale_up_claim(cluster, &name, &claim).map_err(Error::Policy)?;
+                check_scale_up_claim(cluster, &name, &claim).map_err(Error::OwnershipConflict)?;
             }
         }
         Ok(())

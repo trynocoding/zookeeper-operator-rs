@@ -1,3 +1,5 @@
+> **历史迁移文档。** 文中的相对链接指向 Go 基线仓库（固定提交 `72c79f06072c5118c3dc8f4135f995c7ebede824`）的目录结构；Go 源码与迁移脚本不在本仓库内。迁移执行证据见 [2026-12-11](2026-12-11/README.md)。当前外部契约以 `config/crd/bases/`、`config/` 清单和 AGENTS.md 为准，冻结行为基线由 `make golden` 持续回放。
+
 # 使用 Rust Operator 镜像
 
 `Dockerfile.rust` 构建包含 `/manager` 和 `/certtool` 的镜像，默认以 UID/GID 65532 运行。Go Oracle 固定为 `72c79f06072c5118c3dc8f4135f995c7ebede824`。生产切换以[兼容契约](PARITY-CONTRACT.md)的放行结果和用户确认为前提。

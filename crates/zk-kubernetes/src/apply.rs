@@ -71,13 +71,13 @@ impl Kubernetes {
             })
             .filter(|name| !name.is_empty())
             .ok_or_else(|| {
-                Error::Policy(format!(
+                Error::InvalidConfiguration(format!(
                     "running revision {live_hash} has no static-config ConfigMap reference"
                 ))
             })?;
         let expected = format!("{name}-config-{live_hash}");
         if static_name != expected {
-            return Err(Error::Policy(format!(
+            return Err(Error::InvalidConfiguration(format!(
                 "running revision {live_hash} references static ConfigMap {static_name}, want {expected}"
             )));
         }
@@ -91,7 +91,7 @@ impl Kubernetes {
             .await?
         {
             if !owned_object(&current.metadata, cluster) {
-                return Err(Error::Policy(format!(
+                return Err(Error::OwnershipConflict(format!(
                     "ConfigMap {static_name} is not controlled by {name}"
                 )));
             }
@@ -99,7 +99,7 @@ impl Kubernetes {
             let cfg = data.remove("zoo.cfg").unwrap_or_default();
             let log = data.remove("logback.xml").unwrap_or_default();
             if config_hash(cfg.as_bytes(), log.as_bytes()) != live_hash {
-                return Err(Error::Policy(format!(
+                return Err(Error::InvalidConfiguration(format!(
                     "static ConfigMap {static_name} content does not match running revision {live_hash}"
                 )));
             }
@@ -112,7 +112,7 @@ impl Kubernetes {
         if allow_missing {
             return Ok(false);
         }
-        Err(Error::Policy(format!(
+        Err(Error::DependencyUnavailable(format!(
             "running revision {live_hash} requires static ConfigMap {static_name}, which is missing; restore it or the running config before rebuilding pods"
         )))
     }
@@ -260,7 +260,7 @@ async fn owned_live(
     {
         let cluster_name = crate::name(&cluster.metadata)?;
         let cluster_uid = uid(&cluster.metadata)?;
-        return Err(Error::Policy(format!(
+        return Err(Error::OwnershipConflict(format!(
             "{} {name} already exists and is not controlled by {cluster_name} (UID {cluster_uid})",
             desired.kind
         )));

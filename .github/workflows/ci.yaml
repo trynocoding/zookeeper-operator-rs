@@ -19,6 +19,7 @@ jobs:
           components: rustfmt, clippy
       - run: cargo fmt --all --check
       - run: cargo test --workspace --locked
+      - run: bash hack/test-teardown.sh
       - run: cargo clippy --workspace --locked --all-targets -- -D warnings
 
   golden:
@@ -80,6 +81,8 @@ jobs:
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
       - name: Chart checks
         run: make test-helm
+      - name: Verify packaged image defaults for a fork
+        run: bash hack/package-chart.sh 0.0.0-ci ghcr.io/example/fork
       - name: Build image and certtool
         run: |
           make docker-build IMG=zookeeper-operator-rs:ci

@@ -24,6 +24,7 @@ var zookeeperClusterGVK = schema.GroupVersionKind{
 const (
 	operationPhaseWaitingForApproval = "WaitingForApproval"
 	operationPhaseFailed             = "Failed"
+	operationPhaseCompleted          = "Completed"
 )
 
 type clusterStatus struct {

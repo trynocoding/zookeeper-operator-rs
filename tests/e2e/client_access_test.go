@@ -20,8 +20,10 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 var _ = Describe("Client access", Serial, func() {
@@ -151,6 +153,34 @@ var _ = Describe("Client access", Serial, func() {
 		value, err := tlsProbe(ctx, "check")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(value).To(Equal(expected))
+
+		By("noticing the external TLS Secret deletion without a CR change")
+		live := get(Default, ctx, newSecret, &corev1.Secret{})
+		stored := live.DeepCopy()
+		stored.ResourceVersion = ""
+		stored.UID = ""
+		stored.CreationTimestamp = metav1.Time{}
+		stored.ManagedFields = nil
+		restored := false
+		DeferCleanup(func(ctx SpecContext) {
+			if !restored {
+				Expect(client.IgnoreAlreadyExists(kube.Create(ctx, stored.DeepCopy()))).To(Succeed())
+			}
+		})
+		Expect(kube.Delete(ctx, live)).To(Succeed())
+		Eventually(ctx, func(g Gomega, ctx context.Context) {
+			current := readCluster(g, ctx, name)
+			g.Expect(current.Status.Operation.Phase).To(Equal(operationPhaseFailed))
+			g.Expect(current.Status.Operation.Message).To(ContainSubstring("client TLS Secret"))
+		}).WithTimeout(45*time.Second).WithPolling(poll).Should(Succeed(),
+			"the Secret watch must surface the deletion without waiting for a CR change or resync")
+		Expect(kube.Create(ctx, stored.DeepCopy())).To(Succeed())
+		restored = true
+		Eventually(ctx, func(g Gomega, ctx context.Context) {
+			current := readCluster(g, ctx, name)
+			g.Expect(current.Status.Operation.Phase).To(Equal(operationPhaseCompleted))
+			condition(g, current, "Available", metav1.ConditionTrue)
+		}).WithTimeout(settle).WithPolling(poll).Should(Succeed())
 	}, Label("smoke"))
 })
 
@@ -207,7 +237,7 @@ func tlsIssuer(ctx context.Context, server string) func(string, int64) string {
 		}
 		Expect(kube.Create(ctx, secret)).To(Succeed())
 		DeferCleanup(func(ctx SpecContext) {
-			Expect(kube.Delete(ctx, secret)).To(Succeed())
+			Expect(client.IgnoreNotFound(kube.Delete(ctx, secret))).To(Succeed())
 		}, NodeTimeout(30*time.Second))
 		return fmt.Sprintf("%x", sha256.Sum256(der))
 	}

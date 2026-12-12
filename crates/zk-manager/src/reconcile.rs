@@ -10,14 +10,15 @@ use kube::api::PostParams;
 use zk_api::{OperationStatus, ZookeeperCluster};
 use zk_build::{BuildInput, REVISION_ANNOTATION, Resources, build_resources};
 use zk_controller::{
-    APPROVE_UPGRADE_ANNOTATION, Action, Observation, ReconcileEntry, approval_required,
-    choose_rollout_victim, completed_operation, compute_status, defer_membership, disruption_floor,
-    failed_operation, join_seed, operation_active, paused_status, plan_membership, plan_rollout,
-    pod_name, reconcile_entry, revision_has_serving_voter, rollout_progress, seed,
-    settle_operation, start_operation, template_annotation, wait_operation,
+    APPROVE_UPGRADE_ANNOTATION, Action, MembershipChange, Observation, OperationKind,
+    OperationPhase, Plan, ReconcileEntry, approval_required, choose_rollout_victim,
+    completed_operation, compute_status, defer_membership, disruption_floor, failed_operation,
+    join_seed, operation_active, paused_status, plan_membership, plan_rollout, pod_name,
+    reconcile_entry, revision_has_serving_voter, rollout_progress, seed, settle_operation,
+    start_operation, template_annotation, wait_operation,
 };
 use zk_ensemble::Client;
-use zk_kubernetes::{EvictionOutcome, FinalizeOutcome, Kubernetes};
+use zk_kubernetes::{EvictionOutcome, FinalizeOutcome, Kubernetes, OperatorCredential};
 
 use crate::observe::observe;
 
@@ -25,12 +26,66 @@ const FAST: Duration = Duration::from_secs(2);
 const NORMAL: Duration = Duration::from_secs(10);
 const PROGRESS: Duration = Duration::from_secs(5);
 
+/// Classified reconciliation failures. Every variant renders exactly the
+/// message the frozen status contract expects; the classification and the
+/// preserved source chain are for logs and retry policy, not for the CR.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("{0}")]
+    #[error(transparent)]
     Kube(#[from] zk_kubernetes::Error),
+    /// The spec or a referenced object cannot produce a valid configuration.
+    #[error("{0}")]
+    InvalidConfiguration(String),
+    /// A required external object or the ensemble itself is not ready.
+    #[error("{0}")]
+    DependencyUnavailable(String),
+    /// A ZooKeeper reconfiguration failed; the source keeps the detail.
+    #[error("{context}: {source}")]
+    Reconfig {
+        context: String,
+        #[source]
+        source: zk_ensemble::Error,
+    },
+    /// A pod eviction or direct deletion failed; the source keeps the detail.
+    #[error("{context}: {source}")]
+    PodRestart {
+        context: String,
+        #[source]
+        source: zk_kubernetes::Error,
+    },
+    /// An internal invariant was violated.
     #[error("{0}")]
     Policy(String),
+}
+
+impl Error {
+    /// Stable classification for logs and retry policy.
+    pub fn category(&self) -> &'static str {
+        match self {
+            Self::Kube(error) => error.category(),
+            Self::InvalidConfiguration(_) => "invalid_configuration",
+            Self::DependencyUnavailable(_) => "dependency_unavailable",
+            Self::Reconfig { .. } => "ensemble",
+            Self::PodRestart { source, .. } => source.category(),
+            Self::Policy(_) => "policy",
+        }
+    }
+}
+
+/// The full error chain for logs; the CR status keeps only the top message.
+pub(crate) fn error_chain(error: &dyn std::error::Error) -> String {
+    let mut chain = error.to_string();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        // Some wrappers already include their source in the frozen status text.
+        let message = cause.to_string();
+        if !chain.ends_with(&message) {
+            chain.push_str(": ");
+            chain.push_str(&message);
+        }
+        source = cause.source();
+    }
+    chain
 }
 
 pub(crate) fn api_message(error: &kube::Error) -> String {
@@ -41,6 +96,38 @@ pub(crate) fn api_message(error: &kube::Error) -> String {
 }
 
 type Schedule = Result<Option<Duration>, Error>;
+
+/// A reconcile stage either finishes with a schedule (status already written
+/// or a checkpoint persisted) or continues with its output. Stages that fail
+/// write the Failed status themselves and return `Done(Err(..))`; a raw `?`
+/// propagation is reserved for the checkpoint write, which must not mask the
+/// observed state with a Failed status.
+enum Stage<T> {
+    Done(Schedule),
+    Next(T),
+}
+
+/// Observe stage output: the live Kubernetes/ZooKeeper state and the session.
+struct Observed {
+    obs: Observation,
+    session: Option<Client>,
+    credential: OperatorCredential,
+}
+
+/// Plan stage output: the single safe membership action and whether an active
+/// upgrade deferred it.
+struct Planned {
+    plan: Plan,
+    membership_deferred: bool,
+}
+
+/// Prepare stage output: the desired resource bundle and the publish/gate
+/// decisions that depend on the running revision and the disruption budget.
+struct Prepared {
+    resources: Resources,
+    publish_static: bool,
+    gate_deferred: bool,
+}
 
 #[derive(Clone)]
 pub struct Reconciler {
@@ -97,48 +184,119 @@ impl Reconciler {
         Ok(None)
     }
 
+    /// Orchestrates the active reconcile as ordered stages. The sequence is
+    /// part of the safety contract: observe, plan, prepare the bundle, validate
+    /// the gates, then execute exactly one side-effecting membership action.
     async fn reconcile_active(&self, cluster: &ZookeeperCluster) -> Schedule {
-        let credential = match self.kube.ensure_credential(cluster).await {
-            Ok(credential) => credential,
-            Err(error) => {
-                return self
-                    .fail(cluster, &Observation::default(), error.into())
-                    .await;
-            }
-        };
-        let (mut obs, session) = match observe(&self.kube, cluster, &credential, &self.domain).await
-        {
+        let Observed {
+            mut obs,
+            session,
+            credential,
+        } = match self.observe_stage(cluster).await {
             Ok(observed) => observed,
             Err(error) => return self.fail(cluster, &Observation::default(), error).await,
         };
+        let Planned {
+            mut plan,
+            membership_deferred,
+        } = match self.plan_stage(cluster, &obs).await? {
+            Stage::Done(schedule) => return schedule,
+            Stage::Next(planned) => planned,
+        };
+        let prepared = match self
+            .prepare_stage(cluster, &obs, &mut plan, membership_deferred, &credential)
+            .await
+        {
+            Stage::Done(schedule) => return schedule,
+            Stage::Next(prepared) => prepared,
+        };
+        if let Some(schedule) = self
+            .validate_stage(cluster, &obs, &plan, &prepared.resources, session.as_ref())
+            .await
+        {
+            return schedule;
+        }
+        self.execute_stage(
+            cluster,
+            &mut obs,
+            plan,
+            prepared,
+            session.as_ref(),
+            membership_deferred,
+        )
+        .await
+    }
+
+    /// Observe: read the credential and the live Kubernetes/ZooKeeper state.
+    /// Failure here means nothing trustworthy was observed, so the caller
+    /// records the failure against a default observation.
+    async fn observe_stage(&self, cluster: &ZookeeperCluster) -> Result<Observed, Error> {
+        let credential = self.kube.ensure_credential(cluster).await?;
+        let (obs, session) = observe(&self.kube, cluster, &credential, &self.domain).await?;
+        Ok(Observed {
+            obs,
+            session,
+            credential,
+        })
+    }
+
+    /// Plan: choose the single safe membership action, guard bootstrap PVC
+    /// ownership, and persist a checkpoint if the plan is a status-only step.
+    /// A checkpoint write failure propagates raw (no Failed status override).
+    async fn plan_stage(
+        &self,
+        cluster: &ZookeeperCluster,
+        obs: &Observation,
+    ) -> Result<Stage<Planned>, Error> {
         let current = obs.stateful_replicas();
         let stopped = cluster.spec.operation.stopped;
-        let prior = cluster.status.operation.clone();
-        let mut plan = plan_membership(cluster, &obs, &self.domain);
+        let mut plan = plan_membership(cluster, obs, &self.domain);
         if !stopped
             && (obs.stateful_set.is_none() || current == 0 || cluster.status.recovery_replicas != 0)
             && let Err(error) = self.kube.bootstrap_claims(cluster).await
         {
-            return self.fail(cluster, &obs, error.into()).await;
+            return Ok(Stage::Done(self.fail(cluster, obs, error.into()).await));
         }
-        let membership_deferred = defer_membership(cluster, &obs, &mut plan);
+        let membership_deferred = defer_membership(cluster, obs, &mut plan);
         if obs.stateful_set.is_none() && stopped {
-            let op = completed_operation(prior, "cluster is stopped".into(), &now());
-            return self.status(cluster, &obs, None, op, None).await;
+            let op = completed_operation(
+                cluster.status.operation.clone(),
+                "cluster is stopped".into(),
+                &now(),
+            );
+            return Ok(Stage::Done(self.status(cluster, obs, None, op, None).await));
         }
-        if let Some(checkpoint) = plan.checkpoint(cluster, &obs) {
+        if let Some(checkpoint) = plan.checkpoint(cluster, obs) {
             self.kube.persist_status(cluster, &checkpoint, true).await?;
-            return Ok(Some(FAST));
+            return Ok(Stage::Done(Ok(Some(FAST))));
         }
+        Ok(Stage::Next(Planned {
+            plan,
+            membership_deferred,
+        }))
+    }
 
-        let seed = seed(cluster, &obs, &self.domain);
+    /// Prepare: build the desired resource bundle, pin the running revision
+    /// when a transition lacks a serving voter, and apply the disruption gate.
+    /// Every failure writes the Failed status against the real observation.
+    async fn prepare_stage(
+        &self,
+        cluster: &ZookeeperCluster,
+        obs: &Observation,
+        plan: &mut Plan,
+        membership_deferred: bool,
+        credential: &OperatorCredential,
+    ) -> Stage<Prepared> {
+        let current = obs.stateful_replicas();
+        let stopped = cluster.spec.operation.stopped;
+        let seed = seed(cluster, obs, &self.domain);
         let floor_desired = if membership_deferred {
             current
         } else {
             cluster.spec.replicas
         };
-        let floor = disruption_floor(cluster, &obs, floor_desired);
-        let jaas = match self.kube.ensure_server_jaas(cluster, &credential).await {
+        let floor = disruption_floor(cluster, obs, floor_desired);
+        let jaas = match self.kube.ensure_server_jaas(cluster, credential).await {
             Ok(name) => name.unwrap_or_default(),
             Err(error) => {
                 let mut message = error.to_string();
@@ -148,7 +306,10 @@ impl Reconciler {
                     message.push('\n');
                     message.push_str(&budget.to_string());
                 }
-                return self.fail(cluster, &obs, Error::Policy(message)).await;
+                return Stage::Done(
+                    self.fail(cluster, obs, Error::DependencyUnavailable(message))
+                        .await,
+                );
             }
         };
         let digest = credential.digest();
@@ -168,16 +329,17 @@ impl Reconciler {
             Err(error) => {
                 self.event(cluster, true, "InvalidConfiguration", error.to_string())
                     .await;
-                return self
-                    .fail(
+                return Stage::Done(
+                    self.fail(
                         cluster,
-                        &obs,
-                        Error::Policy(format!("building resources: {error}")),
+                        obs,
+                        Error::InvalidConfiguration(format!("building resources: {error}")),
                     )
-                    .await;
+                    .await,
+                );
             }
         };
-        if let Some(join) = join_seed(cluster, &obs, &self.domain) {
+        if let Some(join) = join_seed(cluster, obs, &self.domain) {
             resources
                 .dynamic
                 .data
@@ -196,7 +358,7 @@ impl Reconciler {
             Some(running)
                 if stopped
                     || (plan.action != Action::None
-                        && !revision_has_serving_voter(&obs, revision)) =>
+                        && !revision_has_serving_voter(obs, revision)) =>
             {
                 match self
                     .kube
@@ -204,34 +366,58 @@ impl Reconciler {
                     .await
                 {
                     Ok(publish) => publish,
-                    Err(error) => return self.fail(cluster, &obs, error.into()).await,
+                    Err(error) => {
+                        return Stage::Done(self.fail(cluster, obs, error.into()).await);
+                    }
                 }
             }
             _ => true,
         };
         let mut gate_deferred = false;
-        if plan.needs_disruption_gate(cluster, &obs) {
+        if plan.needs_disruption_gate(cluster, obs) {
             let blocked = match self.kube.disruptions_blocked(cluster, &resources.pdb).await {
                 Ok(blocked) => blocked,
-                Err(error) => return self.fail(cluster, &obs, error.into()).await,
+                Err(error) => return Stage::Done(self.fail(cluster, obs, error.into()).await),
             };
-            gate_deferred = plan.defer_until_disruptions_blocked(cluster, &obs, blocked);
+            gate_deferred = plan.defer_until_disruptions_blocked(cluster, obs, blocked);
             if gate_deferred && let Some(spec) = resources.stateful_set.spec.as_mut() {
                 spec.replicas = Some(plan.replicas);
             }
         }
+        Stage::Next(Prepared {
+            resources,
+            publish_static,
+            gate_deferred,
+        })
+    }
+
+    /// Validate: confirm a shrink's removed configuration, hold a manual
+    /// upgrade for approval, and guard scale-up PVC ownership. Returns an
+    /// early schedule when a gate stops the round, or None to proceed.
+    async fn validate_stage(
+        &self,
+        cluster: &ZookeeperCluster,
+        obs: &Observation,
+        plan: &Plan,
+        resources: &Resources,
+        session: Option<&Client>,
+    ) -> Option<Schedule> {
+        let current = obs.stateful_replicas();
+        let stopped = cluster.spec.operation.stopped;
+        let prior = cluster.status.operation.clone();
         if plan.action == Action::Shrink {
-            let Some((session, config)) = session.as_ref().zip(obs.config.as_ref()) else {
-                return self
-                    .fail(
+            let Some((session, config)) = session.zip(obs.config.as_ref()) else {
+                return Some(
+                    self.fail(
                         cluster,
-                        &obs,
-                        Error::Policy(
+                        obs,
+                        Error::DependencyUnavailable(
                             "cannot confirm the removed configuration: ensemble is unreachable"
                                 .into(),
                         ),
                     )
-                    .await;
+                    .await,
+                );
             };
             if let Err(error) = session.confirm_config(config.version).await {
                 if error.needs_reobservation() {
@@ -242,24 +428,27 @@ impl Reconciler {
                         "waiting for the removed configuration to be confirmed".into(),
                         &now(),
                     );
-                    return self
-                        .status(cluster, &obs, Some(&resources), op, Some(FAST))
-                        .await;
+                    return Some(
+                        self.status(cluster, obs, Some(resources), op, Some(FAST))
+                            .await,
+                    );
                 }
-                return self
-                    .fail(
+                return Some(
+                    self.fail(
                         cluster,
-                        &obs,
-                        Error::Policy(format!(
-                            "waiting for removed member configuration to commit: {error}"
-                        )),
+                        obs,
+                        Error::Reconfig {
+                            context: "waiting for removed member configuration to commit".into(),
+                            source: error,
+                        },
                     )
-                    .await;
+                    .await,
+                );
             }
         }
         if let Some(hash) = approval_required(
             cluster,
-            &obs,
+            obs,
             &resources.stateful_set,
             &resources.config_hash,
         ) {
@@ -273,9 +462,10 @@ impl Reconciler {
                 &now(),
             );
             op.plan_hash = hash;
-            return self
-                .status(cluster, &obs, Some(&resources), op, Some(NORMAL))
-                .await;
+            return Some(
+                self.status(cluster, obs, Some(resources), op, Some(NORMAL))
+                    .await,
+            );
         }
         if let Some(running) = &obs.stateful_set
             && cluster.status.recovery_replicas == 0
@@ -286,14 +476,34 @@ impl Reconciler {
                 .scale_up_claims(cluster, running, current, plan.replicas)
                 .await
         {
-            return self.fail(cluster, &obs, error.into()).await;
+            return Some(self.fail(cluster, obs, error.into()).await);
         }
-        if let Err(error) = self.kube.publish(cluster, &resources, publish_static).await {
-            return self.fail(cluster, &obs, error.into()).await;
+        None
+    }
+
+    /// Execute: publish the idempotent bundle, decide the rollout, and run at
+    /// most one side-effecting membership action before writing the status.
+    async fn execute_stage(
+        &self,
+        cluster: &ZookeeperCluster,
+        obs: &mut Observation,
+        mut plan: Plan,
+        prepared: Prepared,
+        session: Option<&Client>,
+        membership_deferred: bool,
+    ) -> Schedule {
+        let Prepared {
+            ref resources,
+            publish_static,
+            gate_deferred,
+        } = prepared;
+        let prior = cluster.status.operation.clone();
+        if let Err(error) = self.kube.publish(cluster, resources, publish_static).await {
+            return self.fail(cluster, obs, error.into()).await;
         }
         plan_rollout(
             cluster,
-            &obs,
+            obs,
             &mut plan,
             &resources.stateful_set,
             &self.domain,
@@ -330,19 +540,18 @@ impl Reconciler {
                 ),
                 Some(PROGRESS),
             ),
-            Action::AddMember(_) | Action::RemoveMember(_) => {
+            Action::ChangeMembership(change) => {
                 return self
-                    .change_membership(cluster, &mut obs, &resources, session.as_ref(), plan.action)
+                    .change_membership(cluster, obs, resources, session, change)
                     .await;
             }
-            Action::Rollout => return self.roll(cluster, &obs, &resources).await,
+            Action::Rollout => return self.roll(cluster, obs, resources).await,
             _ => {
-                self.settle(cluster, &obs, &resources, membership_deferred)
+                self.settle(cluster, obs, resources, membership_deferred)
                     .await
             }
         };
-        self.status(cluster, &obs, Some(&resources), op, after)
-            .await
+        self.status(cluster, obs, Some(resources), op, after).await
     }
 
     async fn change_membership(
@@ -351,10 +560,10 @@ impl Reconciler {
         obs: &mut Observation,
         resources: &Resources,
         session: Option<&Client>,
-        action: Action,
+        change: MembershipChange,
     ) -> Schedule {
-        let (id, member, verb, kind, message) = match &action {
-            Action::AddMember(member) => (
+        let (id, member, verb, kind, message) = match &change {
+            MembershipChange::Add(member) => (
                 member.id,
                 Some(member),
                 "add",
@@ -365,21 +574,22 @@ impl Reconciler {
                     String::from_utf8_lossy(&member.host)
                 ),
             ),
-            Action::RemoveMember(id) => (
+            MembershipChange::Remove(id) => (
                 *id,
                 None,
                 "remove",
                 "ScaleDown",
                 format!("removing member {id}"),
             ),
-            _ => unreachable!("only membership actions execute a ZooKeeper reconfiguration"),
         };
         let Some((session, config)) = session.zip(obs.config.as_ref()) else {
             return self
                 .fail(
                     cluster,
                     obs,
-                    Error::Policy(format!("cannot {verb} member: ensemble is unreachable")),
+                    Error::DependencyUnavailable(format!(
+                        "cannot {verb} member: ensemble is unreachable"
+                    )),
                 )
                 .await;
         };
@@ -436,7 +646,10 @@ impl Reconciler {
                         obs,
                         Some(resources),
                         op,
-                        Error::Policy(format!("{activity} member {id}: {error}")),
+                        Error::Reconfig {
+                            context: format!("{activity} member {id}"),
+                            source: error,
+                        },
                     )
                     .await;
             }
@@ -519,7 +732,10 @@ impl Reconciler {
                         obs,
                         Some(resources),
                         op,
-                        Error::Policy(format!("{verb} pod {pod}: {error}")),
+                        Error::PodRestart {
+                            context: format!("{verb} pod {pod}"),
+                            source: error,
+                        },
                     )
                     .await;
             }
@@ -560,7 +776,7 @@ impl Reconciler {
             return (op, Some(NORMAL));
         }
         if active {
-            if op.type_ == "Upgrade" {
+            if OperationKind::parse(&op.type_) == OperationKind::Upgrade {
                 let (total, _) = rollout_progress(obs, &resources.stateful_set);
                 if total > 0 {
                     op.progress = format!("{total}/{total}");
@@ -574,7 +790,7 @@ impl Reconciler {
             .into();
         }
         op = settle_operation(op, &now());
-        if active && op.phase == "Completed" {
+        if active && OperationPhase::parse(&op.phase) == OperationPhase::Completed {
             self.event(cluster, false, "OperationCompleted", op.message.clone())
                 .await;
         }
@@ -667,6 +883,17 @@ impl Reconciler {
             tracing::warn!(%error, %reason, "recording Kubernetes Event failed");
         }
     }
+}
+
+#[test]
+fn restart_logs_preserve_status_without_repeating_the_source() {
+    let error = Error::PodRestart {
+        context: "evicting pod".into(),
+        source: zk_kubernetes::Error::Policy("missing UID".into()),
+    };
+    assert_eq!(error.category(), "policy");
+    assert_eq!(error.to_string(), "evicting pod: missing UID");
+    assert_eq!(error_chain(&error), error.to_string());
 }
 
 fn now() -> Time {

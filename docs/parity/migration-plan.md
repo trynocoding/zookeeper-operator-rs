@@ -1,3 +1,5 @@
+> **历史迁移文档。** 文中的相对链接指向 Go 基线仓库（固定提交 `72c79f06072c5118c3dc8f4135f995c7ebede824`）的目录结构；Go 源码与迁移脚本不在本仓库内。迁移执行证据见 [2026-12-11](2026-12-11/README.md)。当前外部契约以 `config/crd/bases/`、`config/` 清单和 AGENTS.md 为准，冻结行为基线由 `make golden` 持续回放。
+
 # 迁移顺序与人工审核门槛
 
 当前阶段为两个 Rust 入口的部署和全链路验收。基线 `72c79f06072c5118c3dc8f4135f995c7ebede824`。目标交付两个原生 Rust 可执行文件 `/manager`、`/certtool`，按当前 CRD 在干净集群验收。现有 Go 留作基线及差分的独立进程。[兼容契约](PARITY-CONTRACT.md)规定比较规则与审批边界。[配置编解码](../../crates/ensemble-config/PORTING.md)和[CRD 数据模型](../../crates/zk-api/PORTING.md)各有独立的执行证据。

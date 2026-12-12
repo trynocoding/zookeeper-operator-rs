@@ -63,10 +63,12 @@ pub(crate) async fn observe(
     }
     let auth = if cluster.spec.client_auth.is_some() {
         Auth::Sasl {
-            username: str::from_utf8(&credential.username)
-                .map_err(|_| Error::Policy("invalid ZooKeeper SASL username".into()))?,
-            password: str::from_utf8(&credential.password)
-                .map_err(|_| Error::Policy("invalid ZooKeeper SASL password".into()))?,
+            username: str::from_utf8(&credential.username).map_err(|_| {
+                Error::InvalidConfiguration("invalid ZooKeeper SASL username".into())
+            })?,
+            password: str::from_utf8(&credential.password).map_err(|_| {
+                Error::InvalidConfiguration("invalid ZooKeeper SASL password".into())
+            })?,
         }
     } else {
         Auth::Digest {
@@ -95,7 +97,8 @@ pub(crate) async fn observe(
     } else {
         0
     };
-    let probe = MemberProbe::new(admin_port).map_err(|error| Error::Policy(error.to_string()))?;
+    let probe = MemberProbe::new(admin_port)
+        .map_err(|error| Error::InvalidConfiguration(error.to_string()))?;
     obs.members = join_all(candidates.iter().map(|pod| probe.observe(pod)))
         .await
         .into_iter()

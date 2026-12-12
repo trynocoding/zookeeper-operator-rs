@@ -1,3 +1,5 @@
+> **历史迁移文档。** 文中的相对链接指向 Go 基线仓库（固定提交 `72c79f06072c5118c3dc8f4135f995c7ebede824`）的目录结构；Go 源码与迁移脚本不在本仓库内。迁移执行证据见 [2026-12-11](2026-12-11/README.md)。当前外部契约以 `config/crd/bases/`、`config/` 清单和 AGENTS.md 为准，冻结行为基线由 `make golden` 持续回放。
+
 # Operator 的运行边界与状态所有权
 
 基线为 `72c79f06072c5118c3dc8f4135f995c7ebede824`。下文是源码核对，现场验证范围记录于 [可行性报告](feasibility-report.md)。

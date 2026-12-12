@@ -26,7 +26,7 @@ struct Request {
 }
 
 #[derive(Deserialize)]
-struct OperationKind {
+struct RequestKind {
     op: String,
 }
 
@@ -137,7 +137,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     for line in io::stdin().lock().lines() {
         let request: Request = serde_json::from_str(&line?)?;
         let input = request.input.get();
-        let result = match serde_json::from_str::<OperationKind>(input)?.op.as_str() {
+        let result = match serde_json::from_str::<RequestKind>(input)?.op.as_str() {
             "controller_snapshot" => snapshot(serde_json::from_str(input)?)?,
             "controller_operation" => operation(serde_json::from_str(input)?)?,
             "controller_entry" => entry(serde_json::from_str(input)?)?,
@@ -284,17 +284,19 @@ fn plan(plan: &Plan) -> Value {
         Action::ClearJoin => "ClearJoin",
         Action::SaveRecovery => "SaveRecovery",
         Action::ClearRecovery => "ClearRecovery",
-        Action::AddMember(_) => "AddMember",
-        Action::RemoveMember(_) => "RemoveMember",
+        // The frozen fixtures pin these kind strings; the internal enum is
+        // narrower than the wire shape.
+        Action::ChangeMembership(MembershipChange::Add(_)) => "AddMember",
+        Action::ChangeMembership(MembershipChange::Remove(_)) => "RemoveMember",
         Action::Rollout => "Rollout",
     };
     let mut result = json!({"kind": kind, "replicas": plan.replicas});
     match &plan.action {
         Action::Wait(message) => result["message"] = json!(message),
-        Action::AddMember(member) => {
+        Action::ChangeMembership(MembershipChange::Add(member)) => {
             result["member_b64"] = json!(STANDARD.encode(member.server_line()))
         }
-        Action::RemoveMember(id) => result["remove_id"] = json!(id),
+        Action::ChangeMembership(MembershipChange::Remove(id)) => result["remove_id"] = json!(id),
         _ => {}
     }
     result

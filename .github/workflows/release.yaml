@@ -33,14 +33,25 @@ jobs:
       - id: oci
         name: Resolve chart namespace
         run: echo "owner=${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_OUTPUT"
+      - id: version
+        name: Resolve semver version
+        run: echo "semver=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+      - name: Package and verify default chart images before publishing
+        env:
+          VERSION: ${{ steps.version.outputs.semver }}
+          REPOSITORY: ${{ steps.image.outputs.name }}
+        run: bash hack/package-chart.sh "$VERSION" "$REPOSITORY"
       - id: build
         uses: docker/build-push-action@v6
         with:
           context: .
           platforms: linux/amd64,linux/arm64
           push: true
+          # The chart's appVersion is the semver without the leading v, so
+          # both tags must exist for the default chart render to pull.
           tags: |
             ${{ steps.image.outputs.name }}:${{ github.ref_name }}
+            ${{ steps.image.outputs.name }}:${{ steps.version.outputs.semver }}
             ${{ steps.image.outputs.name }}:latest
           build-args: |
             VERSION=${{ github.ref_name }}
@@ -58,12 +69,11 @@ jobs:
           image: ${{ steps.image.outputs.name }}@${{ steps.build.outputs.digest }}
           format: spdx-json
           artifact-name: sbom.spdx.json
-      - name: Package and push the chart
+      - name: Push the chart
         env:
           VERSION: ${{ github.ref_name }}
         run: |
           version="${VERSION#v}"
-          helm package charts/zookeeper-operator-rs --version "$version" --app-version "$version"
           helm push "zookeeper-operator-rs-${version}.tgz" "oci://ghcr.io/${{ steps.oci.outputs.owner }}/charts"
       - name: Create the GitHub release
         env:
