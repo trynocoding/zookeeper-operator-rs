@@ -54,13 +54,6 @@ jobs:
           cargo build --locked --release -p zk-pki --bin certtool
           echo "ZK_E2E_CERTTOOL=$PWD/target/release/certtool" >> "$GITHUB_ENV"
       - name: Rust lifecycle
-        env:
-          # Private-repository runners have 2 vCPU / 7 GB. The five-member
-          # production sample requests 5 x 1 CPU and starts five 2 GiB JVMs,
-          # so it cannot schedule here. It remains covered by the Go public
-          # repository CI and by local runs on a larger cluster:
-          #   E2E_LABEL_FILTER=zk_production make test-e2e
-          E2E_LABEL_FILTER: "!zk_production"
         run: make test-e2e
 
   helm:

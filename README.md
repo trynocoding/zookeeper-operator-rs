@@ -44,13 +44,7 @@ make test-helm      # Helm lint + 渲染一致性
 make test-e2e-helm   # kind 上的 Helm/PKI 生命周期
 ```
 
-`tests/` 是自包含的 Go 测试模块，只用于测试 Kubernetes 和 ZooKeeper，不 import 任何 Go 产品代码。产品构建和发布不依赖 Go。
-
-私有仓库的 CI runner 只有 2 vCPU/7 GB，无法承载 `zk_production.yaml` 的 5 个成员（每个 1 CPU、2 GiB JVM 堆），因此该 job 使用 `E2E_LABEL_FILTER=!zk_production` 跳过它。在 4 vCPU/16 GB 或更大的集群上单独运行：
-
-```sh
-E2E_LABEL_FILTER=zk_production make test-e2e
-```
+`tests/` 是自包含的 Go 测试模块，只用于测试 Kubernetes 和 ZooKeeper，不 import 任何 Go 产品代码。产品构建和发布不依赖 Go。CI 在公开仓库的 4 vCPU/16 GB runner 上运行完整 20 项 E2E，包括 `zk_production` 的 5 成员场景。
 
 ## 部署
 
