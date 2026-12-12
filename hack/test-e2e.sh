@@ -41,7 +41,7 @@ docker image inspect "$zk_image" >/dev/null 2>&1 || docker pull --platform "$pla
 if [[ -z ${ZK_E2E_OPERATOR_IMAGE:-} ]]; then
     make docker-build IMG="$operator_image"
 fi
-CGO_ENABLED=0 GOOS=linux go build -o "$work/client" ./test/e2e/client
+(cd tests && CGO_ENABLED=0 GOOS=linux go build -o "$work/client" ./e2e/client)
 
 kind create cluster --name "$cluster" --image "${KIND_NODE_IMAGE:-kindest/node:v1.35.0}" --wait 120s --config - <<'YAML'
 kind: Cluster
@@ -121,5 +121,5 @@ export ZK_E2E_KUBECONFIG="$KUBECONFIG" ZK_E2E_PROBE="$work/client" ZK_E2E_REGIST
 # The CI job also needs time to build, provision, and tear down the cluster.
 seed=()
 if [[ -n ${ZK_E2E_SEED:-} ]]; then seed=(-ginkgo.seed="$ZK_E2E_SEED"); fi
-go test ./test/e2e -count=1 -v -timeout=36m -ginkgo.timeout=30m -ginkgo.v \
-    -ginkgo.fail-on-empty -ginkgo.label-filter="${E2E_LABEL_FILTER:-}" "${seed[@]}"
+(cd tests && go test ./e2e -count=1 -v -timeout=36m -ginkgo.timeout=30m -ginkgo.v \
+    -ginkgo.fail-on-empty -ginkgo.label-filter="${E2E_LABEL_FILTER:-}" "${seed[@]}")

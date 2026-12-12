@@ -1,0 +1,91 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  rust:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.96.0
+          components: rustfmt, clippy
+      - run: cargo fmt --all --check
+      - run: cargo test --workspace --locked
+      - run: cargo clippy --workspace --locked --all-targets -- -D warnings
+
+  golden:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.96.0
+      - run: bash hack/golden.sh
+
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: tests/go.mod
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.96.0
+      - name: Install kind and kubectl
+        run: |
+          go install sigs.k8s.io/kind@v0.31.0
+          mkdir -p "$HOME/.local/bin"
+          curl -fsSLo "$HOME/.local/bin/kubectl" https://dl.k8s.io/release/v1.35.0/bin/linux/amd64/kubectl
+          chmod +x "$HOME/.local/bin/kubectl"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+      - name: Build certtool
+        run: |
+          cargo build --locked --release -p zk-pki --bin certtool
+          echo "ZK_E2E_CERTTOOL=$PWD/target/release/certtool" >> "$GITHUB_ENV"
+      - name: Rust lifecycle
+        run: make test-e2e
+
+  helm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: tests/go.mod
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.19.0
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.96.0
+      - name: Install kind and kubectl
+        run: |
+          go install sigs.k8s.io/kind@v0.31.0
+          mkdir -p "$HOME/.local/bin"
+          curl -fsSLo "$HOME/.local/bin/kubectl" https://dl.k8s.io/release/v1.35.0/bin/linux/amd64/kubectl
+          chmod +x "$HOME/.local/bin/kubectl"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+      - name: Chart checks
+        run: make test-helm
+      - name: Build image and certtool
+        run: |
+          make docker-build IMG=zookeeper-operator-rs:ci
+          cargo build --locked --release -p zk-pki --bin certtool
+      - name: Helm lifecycle
+        run: |
+          HELM_TEST_IMAGE=zookeeper-operator-rs:ci \
+          HELM_TEST_CERTTOOL="$PWD/target/release/certtool" \
+          make test-e2e-helm

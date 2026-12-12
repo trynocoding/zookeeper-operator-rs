@@ -1,0 +1,6 @@
+ZooKeeper Operator (Rust)
+
+This product includes zookeeper-client 0.11.3, Copyright (c) 2022 Kezhu Wang,
+licensed under the MIT License. The vendored copy in third_party/zookeeper-client
+carries local changes described in third_party/zookeeper-client/LOCAL-CHANGES.md.
+The MIT license text is included in third_party/zookeeper-client/LICENSE.

@@ -618,7 +618,7 @@ zookeeper-operator/
 │   ├── conditions/
 │   └── version/
 ├── config/{crd,rbac,manager,samples,webhook}
-├── charts/zookeeper-operator/
+├── charts/zookeeper-operator-rs/
 ├── docs/{design,adr,runbooks}
 ├── test/{envtest,e2e,integration}
 ├── hack/

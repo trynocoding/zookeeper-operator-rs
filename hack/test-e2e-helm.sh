@@ -8,7 +8,7 @@ cluster="zk-helm-$$"
 release=webhook-qa
 ns=operator-qa
 configuration=zookeeper-operator-validating-webhook-configuration
-chart=charts/zookeeper-operator
+chart=charts/zookeeper-operator-rs
 image=${HELM_TEST_IMAGE:-zookeeper-operator:helm-e2e}
 export KUBECONFIG="$work/kubeconfig"
 cleanup() {
@@ -204,7 +204,7 @@ run_renew restored-signer
 
 # Plan a new root, verify overlapping trust supports Helm and the CronJob,
 # then perform the cutover using the same sequence as the administrator runbook.
-certtool=(go run ./cmd/certtool)
+certtool=(cargo run --quiet -p zk-pki --bin certtool --)
 if [[ -n ${HELM_TEST_CERTTOOL:-} ]]; then certtool=("$HELM_TEST_CERTTOOL"); fi
 "${certtool[@]}" new-root --namespace "$ns" --service "$service" --out-dir "$work/replacement" \
   --ca-validity-days=7300 --serving-validity-days=180 --renew-before-days=30
