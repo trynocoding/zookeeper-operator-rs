@@ -1,0 +1,33 @@
+# 场景：手动审批的滚动升级。
+# 覆盖：upgrade.strategy=Manual、planHash、approve-upgrade 注解。
+#
+# 先等集群就绪，再修改 image.tag 或 config 字段。批准 WaitingForApproval 的
+# 计划后才会滚动；再次修改 spec 需要重新审批。完整步骤见本目录 README。
+apiVersion: zookeeper.operator.io/v1alpha1
+kind: ZookeeperCluster
+metadata:
+  name: zk-manual
+  namespace: default
+spec:
+  replicas: 3
+  image:
+    repository: zookeeper
+    tag: "3.9.7"
+    pullPolicy: IfNotPresent
+
+  storage:
+    data:
+      size: 10Gi
+      storageClassName: local-path
+      reclaimPolicy: Retain
+
+  resources:
+    requests:
+      cpu: 500m
+      memory: 1Gi
+    limits:
+      cpu: "2"
+      memory: 2Gi
+
+  upgrade:
+    strategy: Manual

@@ -1,0 +1,38 @@
+# 场景：3 节点最小可用集群。
+# 数据卷指定 local-path；没有这个 StorageClass 时，应用前换成实际类名。
+# 在线扩缩容和自动滚动的操作步骤见本目录 README。
+apiVersion: zookeeper.operator.io/v1alpha1
+kind: ZookeeperCluster
+metadata:
+  name: zk
+  namespace: default
+spec:
+  replicas: 3
+  image:
+    repository: zookeeper
+    tag: "3.9.7"
+    pullPolicy: IfNotPresent
+  storage:
+    data:
+      size: 5Gi
+      storageClassName: local-path
+      reclaimPolicy: Retain
+  resources:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      cpu: "1"
+      memory: 1Gi
+  scheduling:
+    topologySpreadConstraints:
+      - maxSkew: 1
+        topologyKey: kubernetes.io/hostname
+        whenUnsatisfiable: ScheduleAnyway
+        labelSelector:
+          matchLabels:
+            app.kubernetes.io/name: zookeeper
+            app.kubernetes.io/instance: zk
+  observability:
+    metrics:
+      serviceMonitor: false
