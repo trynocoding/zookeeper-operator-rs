@@ -51,13 +51,13 @@ pub(crate) async fn client_tls(
         .get(&tls.secret_name)
         .await
         .map_err(|error| {
-            Error::Policy(format!(
+            Error::DependencyUnavailable(format!(
                 "reading client TLS Secret {key}: {}",
                 super::reconcile::api_message(&error)
             ))
         })?;
     let context = format!("client TLS Secret {key}");
-    let fault = |message: &str| Error::Policy(format!("{context} {message}"));
+    let fault = |message: &str| Error::InvalidConfiguration(format!("{context} {message}"));
     if secret.type_.as_deref() != Some("kubernetes.io/tls")
         || secret.immutable != Some(true)
         || secret.metadata.deletion_timestamp.is_some()
@@ -112,7 +112,7 @@ pub(crate) async fn client_tls(
     }
     let server_name = client_hostname(cluster, domain);
     let verify_error = |error: &dyn std::fmt::Display| {
-        Error::Policy(format!(
+        Error::InvalidConfiguration(format!(
             "verifying client TLS Secret {key} for {server_name}: {error}"
         ))
     };

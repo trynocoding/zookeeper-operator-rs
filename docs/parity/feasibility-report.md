@@ -1,3 +1,5 @@
+> **历史迁移文档。** 文中的相对链接指向 Go 基线仓库（固定提交 `72c79f06072c5118c3dc8f4135f995c7ebede824`）的目录结构；Go 源码与迁移脚本不在本仓库内。迁移执行证据见 [2026-12-11](2026-12-11/README.md)。当前外部契约以 `config/crd/bases/`、`config/` 清单和 AGENTS.md 为准，冻结行为基线由 `make golden` 持续回放。
+
 # ZooKeeper Operator 迁移可行性评估
 
 **迁移有条件可行。** 实施风险主要集中在控制器的跨系统一致性和 ZooKeeper 连接兼容。 配置编解码、资源渲染和 planner 适合逐单元迁移。推荐原生 Rust 的 manager 与 certtool，使用进程级差分及两个隔离环境做验收。第一单元是 `ParseConfig`／`Member.ServerLine`，后续推进取决于实际行为验证。[实施顺序](migration-plan.md) · [Go/Rust 映射](go-rust-mapping.md)

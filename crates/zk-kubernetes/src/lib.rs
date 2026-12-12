@@ -28,6 +28,17 @@ pub enum Error {
     StatusPatch(#[from] zk_controller::StatusPatchError),
     #[error("{0}")]
     Policy(String),
+    /// An object exists but is not owned by this cluster, or its ownership
+    /// cannot be verified. Retry only after the ownership is resolved.
+    #[error("{0}")]
+    OwnershipConflict(String),
+    /// A required external object is missing or not ready. Retry with backoff.
+    #[error("{0}")]
+    DependencyUnavailable(String),
+    /// The spec or a referenced object cannot produce a valid configuration.
+    /// Retry only after the input changes.
+    #[error("{0}")]
+    InvalidConfiguration(String),
     #[error("{action} {kind} {name}: {source}")]
     Write {
         action: &'static str,
@@ -36,6 +47,22 @@ pub enum Error {
         #[source]
         source: KubeError,
     },
+}
+
+impl Error {
+    /// Stable classification for logs and retry policy. The rendered message
+    /// remains the frozen status contract; only this label is new.
+    pub fn category(&self) -> &'static str {
+        match self {
+            Self::Api(_) | Self::Write { .. } => "kubernetes",
+            Self::OwnershipConflict(_) => "ownership_conflict",
+            Self::DependencyUnavailable(_) => "dependency_unavailable",
+            Self::InvalidConfiguration(_) => "invalid_configuration",
+            Self::Serialization(_) => "serialization",
+            Self::StatusPatch(_) => "status",
+            Self::Policy(_) => "policy",
+        }
+    }
 }
 
 fn namespace(meta: &ObjectMeta) -> Result<&str, Error> {

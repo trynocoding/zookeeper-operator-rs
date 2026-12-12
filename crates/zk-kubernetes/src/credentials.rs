@@ -52,7 +52,7 @@ impl Kubernetes {
         if let Some(set) = &running
             && !owned_object(&set.metadata, cluster)
         {
-            return Err(Error::Policy(format!(
+            return Err(Error::OwnershipConflict(format!(
                 "StatefulSet {cluster_name} is not controlled by {cluster_name}"
             )));
         }
@@ -61,7 +61,7 @@ impl Kubernetes {
             if !owned_object(&secret.metadata, cluster)
                 || secret.metadata.deletion_timestamp.is_some()
             {
-                return Err(Error::Policy(format!(
+                return Err(Error::OwnershipConflict(format!(
                     "secret {secret_name} is not available or not controlled by {cluster_name}"
                 )));
             }
@@ -69,7 +69,7 @@ impl Kubernetes {
             let username = data.remove("username").unwrap_or_default().0;
             let password = data.remove("password").unwrap_or_default().0;
             if username.is_empty() || password.is_empty() {
-                return Err(Error::Policy(format!(
+                return Err(Error::InvalidConfiguration(format!(
                     "secret {secret_name} must contain \"username\" and \"password\""
                 )));
             }
@@ -78,28 +78,28 @@ impl Kubernetes {
                 if credential.username != JAAS_ADMIN_USER.as_bytes()
                     || secret.immutable != Some(true)
                 {
-                    return Err(Error::Policy(format!(
+                    return Err(Error::InvalidConfiguration(format!(
                         "secret {secret_name} must be the immutable operator SASL credential"
                     )));
                 }
                 if let Some(set) = &running
                     && template_annotation(set, JAAS_ADMIN_HASH_ANNOTATION) != credential.hash()
                 {
-                    return Err(Error::Policy(format!(
+                    return Err(Error::InvalidConfiguration(format!(
                         "secret {secret_name} differs from the SASL credential pinned by the StatefulSet"
                     )));
                 }
             } else if let Some(set) = &running
                 && !template_uses_digest(set, &credential.digest())
             {
-                return Err(Error::Policy(format!(
+                return Err(Error::DependencyUnavailable(format!(
                     "secret {secret_name} differs from the running credential; restore the original Secret"
                 )));
             }
             return Ok(credential);
         }
         if running.is_some() || cluster.status.recovery_replicas != 0 {
-            return Err(Error::Policy(format!(
+            return Err(Error::DependencyUnavailable(format!(
                 "secret {secret_name} is missing; restore the original credential from backup"
             )));
         }
@@ -139,7 +139,7 @@ impl Kubernetes {
         let users_name = &auth.users_secret_name;
         let api = self.namespaced::<Secret>(ns);
         let users = api.get(users_name).await.map_err(|err| {
-            Error::Policy(format!(
+            Error::DependencyUnavailable(format!(
                 "reading SASL accounts Secret {ns}/{users_name}: {err}"
             ))
         })?;
@@ -147,13 +147,13 @@ impl Kubernetes {
             || users.immutable != Some(true)
             || users.metadata.deletion_timestamp.is_some()
         {
-            return Err(Error::Policy(format!(
+            return Err(Error::InvalidConfiguration(format!(
                 "SASL accounts Secret {ns}/{users_name} must be an immutable {JAAS_USERS_SECRET_TYPE} Secret"
             )));
         }
         let jaas = render_server_jaas(&users.data.unwrap_or_default(), &admin.password).map_err(
             |err| {
-                Error::Policy(format!(
+                Error::InvalidConfiguration(format!(
                     "invalid SASL accounts Secret {ns}/{users_name}: {err}"
                 ))
             },
@@ -164,7 +164,7 @@ impl Kubernetes {
         let id = short_hash(format!("{cluster_uid}\0{user_uid}\0{}\0v1", admin.hash()).as_bytes());
         let secret_name = format!("{cluster_name}.jaas-{id}");
         let current = api.get_opt(&secret_name).await.map_err(|err| {
-            Error::Policy(format!(
+            Error::DependencyUnavailable(format!(
                 "reading managed JAAS Secret {ns}/{secret_name}: {err}"
             ))
         })?;
@@ -178,7 +178,7 @@ impl Kubernetes {
                     .and_then(|data| data.get(JAAS_CONFIG_KEY))
                     .is_none_or(|data| data.0 != jaas.as_bytes())
             {
-                return Err(Error::Policy(format!(
+                return Err(Error::InvalidConfiguration(format!(
                     "managed JAAS Secret {ns}/{secret_name} does not match this cluster revision"
                 )));
             }

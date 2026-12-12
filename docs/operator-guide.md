@@ -1,18 +1,16 @@
-> 这是从 Go 实现继承的用户指南。构建和开发章节仍描述 Go 流程；Rust 项目的构建、测试与发布以根目录 README.md 为准。
-
-# ZooKeeper Operator
+# ZooKeeper Operator（Rust）
 
 在 Kubernetes 上管理 Apache ZooKeeper 3.8.x / 3.9.x：部署、在线扩缩容、滚动升级、停止恢复、PVC 保留。
 
-API 是 `zookeeper.operator.io/v1alpha1` 的 `ZookeeperCluster`，短名 `zk`。实现用 Go 和 controller-runtime。成员变更走 ZooKeeper 3.5+ 的 `reconfig`，由 Operator 里的 Go 客户端执行。容器脚本和 readiness 探针只负责启动和健康检查，不改成员表。
+API 是 `zookeeper.operator.io/v1alpha1` 的 `ZookeeperCluster`，短名 `zk`。实现是独立的 Rust workspace（`kube-rs` 运行时），与 Go 实现共享 CRD 身份但不可同时安装。成员变更走 ZooKeeper 3.5+ 的 `reconfig`，由 Operator 里的 Rust 客户端执行。容器脚本和 readiness 探针只负责启动和健康检查，不改成员表。
 
 设计文档：
 
-- [重设计](docs/design/0001-redesign.md)：API 和整体设计
-- [实现说明](docs/design/0002-implementation-notes.md)：实现中踩过的坑
-- [三节点安全契约](docs/design/0003-quorum-safety.md)：三节点验证后的行为契约
+- [重设计](design/0001-redesign.md)：API 和整体设计
+- [实现说明](design/0002-implementation-notes.md)：实现中踩过的坑
+- [三节点安全契约](design/0003-quorum-safety.md)：三节点验证后的行为契约
 
-代码要求 Go 1.27.4 或更新版本。CRD 不使用 CEL，设计目标 Kubernetes 1.28+；完整回归是在 Kubernetes v1.37.1 上分别用 ZooKeeper 3.8.4 和 3.9.7 做的。
+产品构建要求 Rust 1.96.0（由 `rust-toolchain.toml` 固定）；Go 1.27.4 只用于 `tests/` 里的 E2E 和 Chart 测试模块，不进入产品镜像和发布流水线。CRD 不使用 CEL；Chart 要求 Kubernetes 1.34+，完整生命周期回归在 kind v1.35.0 上用 ZooKeeper 3.9.7 执行（`ZK_TAG=3.8.4` 覆盖 3.8.x）。历史 Go 基线的对照证据见 [docs/parity](parity/PARITY-CONTRACT.md)。
 
 ## 功能
 
@@ -150,7 +148,7 @@ Conditions 都带 `observedGeneration`：
 
 Event 覆盖无效配置、成员增删失败、Pod 重启、操作完成、PVC 保留和未验证卷等。
 
-ZooKeeper 的 Prometheus provider 可以打开，默认 7000。Operator 自己暴露 controller-runtime 的标准指标。
+ZooKeeper 的 Prometheus provider 可以打开，默认 7000。Operator 自己用 Rust Prometheus registry 暴露与 controller-runtime 同名的指标家族（`controller_runtime_reconcile_total`、`controller_runtime_reconcile_time_seconds`、`controller_runtime_webhook_requests_total`、`rest_client_requests_total`、`leader_election_master_status` 等），便于沿用既有仪表盘。
 
 ### 安全和准入
 
@@ -169,7 +167,7 @@ kubectl -n default create secret generic zk-tls-server --type=kubernetes.io/tls 
 kubectl apply -f config/samples/zk_client_tls.yaml
 ```
 
-示例创建独立集群 `zk-tls`，不会修改快速开始中的 `zk`。要生成测试证书、验证连接或演示续期，见[客户端 TLS 示例](config/samples/README.md#客户端-tls-和证书续期)。客户端 Service 和 discovery 改用 `2282`，`ZOOKEEPER_TLS=true`；客户端仍需启用 ZooKeeper TLS 并信任 `ca.crt`。LoadBalancer 应保留 TCP 透传，让客户端与 ZooKeeper 建立 TLS。`2181` 仅绑定到 Pod 的 `127.0.0.1`，不发布到集群网络；该回环地址用于 ZooKeeper 3.8+ 动态成员配置。TLS 模式必须保留 AdminServer，供 Operator 观测成员状态。Quorum、选举和 AdminServer 流量不加密，不要求客户端证书（不是 mTLS）。
+示例创建独立集群 `zk-tls`，不会修改快速开始中的 `zk`。要生成测试证书、验证连接或演示续期，见[客户端 TLS 示例](../config/samples/README.md#客户端-tls-和证书续期)。客户端 Service 和 discovery 改用 `2282`，`ZOOKEEPER_TLS=true`；客户端仍需启用 ZooKeeper TLS 并信任 `ca.crt`。LoadBalancer 应保留 TCP 透传，让客户端与 ZooKeeper 建立 TLS。`2181` 仅绑定到 Pod 的 `127.0.0.1`，不发布到集群网络；该回环地址用于 ZooKeeper 3.8+ 动态成员配置。TLS 模式必须保留 AdminServer，供 Operator 观测成员状态。Quorum、选举和 AdminServer 流量不加密，不要求客户端证书（不是 mTLS）。
 
 TLS 模式在创建时确定，不能给已有明文 ensemble 原地开启。证书到期前，以相同的 `ca.crt` 创建**新名字**的不可变 Secret，再修改 `spec.clientTLS.secretName`。Operator 验证证书后按现有 quorum 门禁滚动；完成前保留旧 Secret。不要删除后重建同名 Secret，也不要在此流程中更换 CA。若在线证书已过期，Operator 不能通过 TLS 验证成员并自动滚动，请在过期前续期。
 
@@ -177,7 +175,7 @@ TLS 模式在创建时确定，不能给已有明文 ensemble 原地开启。证
 
 创建集群时设置 `spec.clientAuth.usersSecretName`，指向同 namespace、类型为 `zookeeper.operator.io/jaas-users` 的不可变 Secret。每个键是用户名，值是密码。Operator 通过私有 Secret 挂载服务端 JAAS 文件；业务客户端使用 SASL `DIGEST-MD5` 登录，匿名、错误密码及仅使用 `addauth digest` 的连接都不能执行 znode 操作。Java 客户端（包括 `zkCli`）必须设置 `-Dzookeeper.fips-mode=false` 才会使用 `DIGEST-MD5`，否则按匿名连接处理并被拒绝。未配置 `clientAuth` 时不强制认证，已有 znode ACL 仍生效。
 
-认证模式创建后不可切换，避免滚动期间出现一部分成员允许匿名访问。账号变更有两种方式：使用新名称的不可变 Secret 并修改 `usersSecretName`，或删除后用同名重建；两种方式都会触发滚动更新。如需不断服务地轮换凭据，先让新旧两个账号并存，迁移客户端和必要的 ACL 后再移除旧账号。账号 Secret 缺失或不符合要求时，Operator 会在状态中报错，暂停工作负载变更，并继续按需收紧 PDB。已运行的 Pod 继续使用已有的 JAAS 文件。Operator 生成的历史 JAAS Secret 随 CR 删除；如需提前清理，先确认不再有 Pod 或 StatefulSet 模板引用。`DIGEST-MD5` 不加密业务流量，建议与 `clientTLS` 一起启用。为此服务端会关闭 ZooKeeper 的 FIPS 兼容模式，不能用于要求保留该模式的环境；关闭后默认 TLS 协议变为 TLSv1.3（仍接受 TLS 1.2 客户端），Java 客户端关闭该模式后还会按证书 SAN 校验连接的主机名。详见 [JAAS 示例](config/samples/README.md#客户端-jaas-认证)。
+认证模式创建后不可切换，避免滚动期间出现一部分成员允许匿名访问。账号变更有两种方式：使用新名称的不可变 Secret 并修改 `usersSecretName`，或删除后用同名重建；两种方式都会触发滚动更新。如需不断服务地轮换凭据，先让新旧两个账号并存，迁移客户端和必要的 ACL 后再移除旧账号。账号 Secret 缺失或不符合要求时，Operator 会在状态中报错，暂停工作负载变更，并继续按需收紧 PDB。已运行的 Pod 继续使用已有的 JAAS 文件。Operator 生成的历史 JAAS Secret 随 CR 删除；如需提前清理，先确认不再有 Pod 或 StatefulSet 模板引用。`DIGEST-MD5` 不加密业务流量，建议与 `clientTLS` 一起启用。为此服务端会关闭 ZooKeeper 的 FIPS 兼容模式，不能用于要求保留该模式的环境；关闭后默认 TLS 协议变为 TLSv1.3（仍接受 TLS 1.2 客户端），Java 客户端关闭该模式后还会按证书 SAN 校验连接的主机名。详见 [JAAS 示例](../config/samples/README.md#客户端-jaas-认证)。
 
 跨字段和不可变校验放在 validating webhook，不依赖 CRD CEL。webhook 用自签证书，`failurePolicy: Fail`：证书、Service 或 Operator 不可用时，CR 的创建和更新会被拒绝。
 
@@ -290,7 +288,7 @@ flowchart LR
 ### 可观测性
 
 - 没有 ServiceMonitor、PrometheusRule、Grafana dashboard 或告警规则。打开那两个字段会被 webhook 拒绝。
-- 没有自定义的 `zookeeper_operator_*` 指标；只有 controller-runtime 默认指标和 ZooKeeper 自己的 metrics provider。
+- 没有自定义的 `zookeeper_operator_*` 指标；Operator 暴露与 controller-runtime 同名的指标家族（Rust 实现），另有 ZooKeeper 自己的 metrics provider。
 - admin/metrics Service 总会创建，保留稳定的 Service 名称；禁用对应功能后，新 Pod 不再声明或监听对应目标端口。
 - 成员运行时信息依赖 AdminServer 或 4lw。网络分区或 AdminServer/4lw 探测失败时可能显示 Unknown，不能把它当成客户端可用性的唯一证据。
 - `Degraded` 只在曾经 Available 或已经处于 QuorumLost 时置 True。新集群从未形成 quorum 时，主要看 `Available=False`。
@@ -299,9 +297,9 @@ flowchart LR
 
 - 默认 manager 只 watch `default` 命名空间（`--watch-namespace=default`），RoleBinding 也只绑定 `default`。换命名空间要同时改 Deployment 参数和 RoleBinding。
 - 集群 DNS 域通过 `--cluster-domain` 配置，默认 `cluster.local`。自定义域要改 Deployment 参数，否则成员 FQDN 和 discovery 会错。
-- Deployment 默认 1 副本，支持 leader election，但没有多副本高可用清单。
-- 设计目标 Kubernetes 1.28+，实际完整回归只在 1.37.1 做过。CRD 不使用 CEL，但旧版本没有逐个验证。
-- Operator 镜像只构建 Linux 版本。没有 multi-arch 发布清单、SBOM、cosign、Helm chart 或 OLM bundle。
+- Deployment 默认 1 副本；leader election（Lease `zookeeper-operator.zookeeper.operator.io`）支持把副本扩到 2 做高可用，故障切换已实测验证，但没有独立的多副本清单。
+- Chart 要求 Kubernetes 1.34+（`kubeVersion`），完整生命周期回归在 kind v1.35.0 上执行。CRD 不使用 CEL，更旧版本没有逐个验证。
+- 发布流水线构建 Linux amd64/arm64 多架构镜像，附 SBOM 和 cosign 签名，并发布 OCI Helm Chart。没有 OLM bundle。
 - Operator 只支持干净安装，不接管旧开发版 Operator/CRD 管理的集群，也不提供从 Pravega Operator 迁移的工具。ZooKeeper 自身的滚动更新仍受支持。
 - 不支持 sidecar、额外 volume、额外 volumeMount、自定义 initContainer。Pod 模板由 Operator 生成。
 - 不支持 HPA。scale 子资源能用，但 HPA 和成员变更并发时很容易把 quorum 弄丢。
@@ -322,12 +320,12 @@ flowchart LR
 
 ### Helm 安装
 
-Chart 位于 [`charts/zookeeper-operator-rs`](charts/zookeeper-operator-rs)。使用 Helm CLI 3.19 和 Kubernetes 1.34+。先准备 Operator 镜像；安装者需要创建 CRD、准入配置和 RBAC 的权限。Chart 默认监控已有的 `default` 命名空间，Operator 本身必须装在另一个命名空间。
+Chart 位于 [`charts/zookeeper-operator-rs`](../charts/zookeeper-operator-rs)。使用 Helm CLI 3.19 和 Kubernetes 1.34+。先准备 Operator 镜像；安装者需要创建 CRD、准入配置和 RBAC 的权限。Chart 默认监控已有的 `default` 命名空间，Operator 本身必须装在另一个命名空间。
 
 ```bash
 helm upgrade --install zookeeper-operator ./charts/zookeeper-operator-rs \
   --namespace zookeeper-operator-system --create-namespace --atomic --timeout 5m \
-  --set image.repository=YOUR_REGISTRY/zookeeper-operator --set-string image.tag=YOUR_TAG
+  --set image.repository=YOUR_REGISTRY/zookeeper-operator-rs --set-string image.tag=YOUR_TAG
 
 kubectl create --dry-run=server -f config/samples/zk_v1alpha1_zookeepercluster.yaml
 ```
@@ -336,19 +334,22 @@ kubectl create --dry-run=server -f config/samples/zk_v1alpha1_zookeepercluster.y
 
 ### 本地开发前置条件（Kustomize）
 
-- Go 1.27.4 或更新版本；`make` 和 CI 使用 `go.mod` 指定的版本
-- Docker
-- Kubernetes 1.28+
-- `kubectl`
+- Rust 1.96.0（`rust-toolchain.toml` 固定，rustup 自动安装）
+- Docker（构建镜像；E2E 还需要 kind、kubectl、OpenSSL、curl）
+- Go 1.27.4（仅 `tests/` 测试模块需要，版本由 `tests/go.mod` 指定）
+- Kubernetes 1.34+ 集群和 `kubectl`
+- Helm 3.19（Chart 测试和 Helm 安装路径）
 
 ### 构建和部署
 
-```bash
-# 1. 生成 CRD、deepcopy、RBAC、webhook 配置
-make generate manifests
+CRD、RBAC 和 Webhook 清单直接维护在 `config/` 下，没有代码生成步骤；改动 `config/` 后运行 `make chart-sync` 同步 Chart 副本。
 
-# 2. 构建镜像
-make docker-build IMG=zookeeper-operator:dev
+```bash
+# 1. 构建二进制（manager 和 certtool）
+make build
+
+# 2. 构建镜像（默认标签 zookeeper-operator:dev，与 config/manager 一致）
+make docker-build
 
 # 3. 把镜像放进集群（kind）
 kind load docker-image zookeeper-operator:dev
@@ -357,7 +358,8 @@ kind load docker-image zookeeper-operator:dev
 # 在每个可能运行 Operator 的节点导入；若有多个 containerd，先核对 kubelet 的 CRI socket：
 # ctr --address <CRI-containerd-socket> -n k8s.io images import /tmp/op.tar
 
-# 4. 部署并等待 Operator/webhook 就绪；已有证书不会因部署而轮换
+# 4. 部署并等待 Operator/webhook 就绪；已有证书不会因部署而轮换。
+#    deploy 结束前会用服务端 dry-run 实际探测准入 Webhook，探测通过才返回。
 make deploy
 
 # 5. 检查存储并创建 3 节点集群。示例指定 local-path；
@@ -427,9 +429,26 @@ kubectl annotate zk zk zookeeper.operator.io/allow-downtime-restart=true --overw
 
 Operator 只对选定的 Pod 用带 UID 的 Delete，不修改 PDB。升级完成后可以移除注解。Manual 策略仍然需要 `approve-upgrade`。
 
+### 卸载
+
+```bash
+# 只移除控制器平面（RBAC、Deployment、Webhook 配置和 Service）。
+# CRD、命名空间、ZookeeperCluster 实例和 PVC 全部保留。
+# 存在受管理实例时会拒绝执行：先删除实例（PVC 按 reclaimPolicy 处理），
+# 否则实例的 finalizer 会因控制器缺席而卡住删除。
+make undeploy
+
+# 彻底销毁：先删除所有命名空间的实例并等待 finalizer 清理完成，再依次删除
+# CRD、控制器和 zookeeper-operator-system 命名空间。reclaimPolicy: Delete 的卷会丢失数据。
+# 实例清理失败或超时（每步默认 DESTROY_TIMEOUT=10m）时保留控制器，排障后重试。
+make destroy CONFIRM=yes
+```
+
+Helm 安装的卸载走 `helm uninstall`（保留 CRD 和证书 Secret），见下文 Webhook 章节。卸载后重装 `make deploy` 会复用保留的证书 Secret；同名 CR 的旧 PVC 需要走[数据保留与恢复](#数据保留与恢复)流程。
+
 ## 示例
 
-`config/samples/` 里每个文件对应一个场景。完整操作步骤和预期结果见[示例指南](config/samples/README.md)。按文件单独应用；不要直接 `kubectl apply -f config/samples/`，部分示例需要先准备 Secret 或可用的 StorageClass。
+`config/samples/` 里每个文件对应一个场景。完整操作步骤和预期结果见[示例指南](../config/samples/README.md)。按文件单独应用；不要直接 `kubectl apply -f config/samples/`，部分示例需要先准备 Secret 或可用的 StorageClass。
 
 | 文件 | 场景 |
 |---|---|
@@ -456,13 +475,13 @@ Operator 只对选定的 Pod 用带 UID 的 Delete，不修改 PDB。升级完�
 
 Helm 安装默认创建 **36,500 天**的自签 CA 和 **3,650 天**的服务端证书，不依赖 cert-manager。CronJob 默认每天检查，服务端证书剩余不超过 90 天时在原 CA 下续签；Operator 热加载，不需要重启。CA 私钥单独保存在签发 Secret 中，不挂载到 Operator。`failurePolicy: Fail`：如果证书或 Webhook 服务不可用，CR 写入会被拒绝。
 
-可用 `webhook.certificates.caValidityDays`、`webhook.certificates.servingValidityDays`、`webhook.renewal.renewBeforeDays` 和 `webhook.renewal.schedule` 调整策略。前两个参数只影响**以后签发**的证书；修改 Helm values 不会换根，也不会缩短或延长正在使用的证书。续签窗口从新任务的下一次检查起生效。详见[策略示例及生效规则](docs/design/0004-webhook-certificates.md#修改证书策略不会重写已签发的证书)。
+可用 `webhook.certificates.caValidityDays`、`webhook.certificates.servingValidityDays`、`webhook.renewal.renewBeforeDays` 和 `webhook.renewal.schedule` 调整策略。前两个参数只影响**以后签发**的证书；修改 Helm values 不会换根，也不会缩短或延长正在使用的证书。续签窗口从新任务的下一次检查起生效。详见[策略示例及生效规则](design/0004-webhook-certificates.md#修改证书策略不会重写已签发的证书)。
 
 升级使用 `--atomic`，回滚使用 `helm rollback <release> <revision> --wait`。禁止 `--force`、`--take-ownership`、`--no-hooks`，不要用 `helm template | kubectl apply` 替代安装。卸载时删除 Webhook 配置但保留 CRD 和证书 Secret；确认不再使用才手动清理 Secret。不要直接删 CRD，否则会同时删除 `ZookeeperCluster` 实例。
 
 开发用 `make deploy` 复用同一证书工具，但没有 CronJob；可用 `make webhook-certs` 手动续签，用 `make webhook-ca` 补上空的 `caBundle`。不要在同一集群混用 Helm 和 `make deploy`。
 
-到期告警、备份恢复和双 CA 切换见 [Webhook 证书运维手册](docs/design/0004-webhook-certificates.md#运维手册)。
+到期告警、备份恢复和双 CA 切换见 [Webhook 证书运维手册](design/0004-webhook-certificates.md#运维手册)。
 
 ## 数据保留与恢复
 
@@ -615,43 +634,45 @@ spec:
       type: ClusterIP
 ```
 
-完整字段和默认值见 [`api/v1alpha1/zookeepercluster_types.go`](api/v1alpha1/zookeepercluster_types.go) 和生成的 CRD。
+完整字段和默认值见 [`crates/zk-api/src/spec.rs`](../crates/zk-api/src/spec.rs) 和版本化 CRD [`config/crd/bases/zookeeper.operator.io_zookeeperclusters.yaml`](../config/crd/bases/zookeeper.operator.io_zookeeperclusters.yaml)。
 
 ## 和参考实现的关系
 
 | | pravega | Stackable | 本项目 |
 |---|---|---|---|
-| 成员变更 | 容器脚本 + Kotlin | 静态成员 | Go 原生 reconfig，CAS，一次 ±1 |
+| 成员变更 | 容器脚本 + Kotlin | 静态成员 | Rust 原生 reconfig，CAS，一次 ±1 |
 | 升级顺序 | StatefulSet 默认 | StatefulSet 默认 | follower 先、leader 后、逐个 |
 | 资源管理 | 手写同步 | SSA | SSA + 归属校验 |
 | 平台依赖 | 无 | Stackable 组件 | 无 |
 
-设计取舍写在 [`docs/design/0001-redesign.md`](docs/design/0001-redesign.md)。
+设计取舍写在 [`design/0001-redesign.md`](design/0001-redesign.md)。本项目与 Go 实现是同一 API 的两个可选实现，不可同时安装；行为差异以 [docs/parity](parity/PARITY-CONTRACT.md) 的对照契约为准。
 
 ## 测试
 
 ```bash
-make test
-go vet ./...
-go test -race ./...
+make lint           # cargo fmt --check + clippy -D warnings
+make test           # Rust workspace 单元/性质测试
+make golden         # 冻结 JSONL fixture 回放（338 例，Rust oracle）
+make test-helm      # Helm lint + Chart 渲染一致性（Go 测试模块）
 ```
 
-`make test-e2e` 在 Linux 上需要 Docker、kind、kubectl、OpenSSL 和 curl。脚本用独立 kubeconfig 部署到临时三节点 kind 集群，再运行 [`test/e2e/`](test/e2e/) 下的 Ginkgo/Gomega 套件。CI 默认运行完整套件；`make test` 不启动 kind。
+`make test-e2e` 在 Linux 上需要 Docker、kind、kubectl、OpenSSL、curl 和 Go（仅测试模块）。脚本用独立 kubeconfig 部署到临时三节点 kind 集群，再运行 [`tests/e2e/`](../tests/e2e/) 下的 Ginkgo/Gomega 套件。CI 默认运行完整套件；`make test` 不启动 kind。
 
 ```bash
 make test-e2e                         # 全部示例（含认证镜像仓库）
 E2E_LABEL_FILTER=smoke make test-e2e   # 安装、私有仓库、LB 发现、TLS/JAAS、扩缩容
 E2E_LABEL_FILTER='client-auth || zk_v1alpha1_zookeepercluster' make test-e2e  # 对比 JAAS 与免认证，并验证 Operator 扩缩容和账号轮换
 E2E_LABEL_FILTER=zk_stopped make test-e2e  # 只跑停机恢复示例
+E2E_LABEL_FILTER=undeploy-retention make test-e2e  # 卸载数据保留与重装
 ZK_TAG=3.8.4 make test-e2e             # 默认 ZooKeeper 3.9.7；只覆盖示例的镜像 tag
 ```
 
-套件直接读取 [`config/samples/`](config/samples/) 的 YAML，每份示例都有一个场景。共享 kind 集群，但场景串行运行；每个场景结束后清理自己的 CR 和测试 PVC。状态断言之外，NodePort、TLS、扩缩容、滚动更新和停机恢复还会从独立客户端 Pod 验证实际行为。LoadBalancer 场景模拟云控制器写入 Service status，不验证真实云负载均衡流量。
+套件直接读取 [`config/samples/`](../config/samples/) 的 YAML，每份示例都有一个场景。共享 kind 集群，但场景串行运行；每个场景结束后清理自己的 CR 和测试 PVC。状态断言之外，NodePort、TLS、扩缩容、滚动更新和停机恢复还会从独立客户端 Pod 验证实际行为。LoadBalancer 场景模拟云控制器写入 Service status，不验证真实云负载均衡流量。
 
-指定 `KUBEBUILDER_ASSETS` 可以用本地 API Server 跑 envtest，检查静态 ConfigMap 的 SSA 和 NotReady Pod 的 Eviction 判定：
+对真实 API Server 的 SSA、finalizer 乐观锁和 Eviction 判定，可以用独立探针复核（需要 kubeconfig 指向一个可写的测试集群，探针会在 `default` 命名空间创建并清理自己的对象）：
 
 ```bash
-KUBEBUILDER_ASSETS=/path/to/envtest/bin go test -count=1 ./internal/controller -run '^TestAPIServer$'
+cargo run -p zk-kubernetes --example zk-kubernetes-probe
 ```
 
 当前覆盖：
@@ -678,7 +699,9 @@ KUBEBUILDER_ASSETS=/path/to/envtest/bin go test -count=1 ./internal/controller -
 - ServiceMonitor、PrometheusRule、Grafana dashboard。
 - PVC 在线扩容。
 - 从 pravega CR 的迁移工具。
-- multi-arch、SBOM、cosign、Helm chart、OLM bundle。
+- OLM bundle（multi-arch 镜像、SBOM、cosign 和 Helm Chart 已在发布流水线中提供）。
+- 多集群调谐并发与公平性、ZooKeeper 外部状态的带抖动周期观测、按错误分类的有界退避。
+- 故障注入与长稳验收（节点故障、网络分区、存储异常、备份恢复、持续业务写入）。
 
 ## License
 

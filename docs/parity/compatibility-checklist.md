@@ -1,3 +1,5 @@
+> **历史迁移文档。** 文中的相对链接指向 Go 基线仓库（固定提交 `72c79f06072c5118c3dc8f4135f995c7ebede824`）的目录结构；Go 源码与迁移脚本不在本仓库内。迁移执行证据见 [2026-12-11](2026-12-11/README.md)。当前外部契约以 `config/crd/bases/`、`config/` 清单和 AGENTS.md 为准，冻结行为基线由 `make golden` 持续回放。
+
 # 兼容性验收清单
 
 以下为后续迁移门槛。每项都需在 Go 基线 `72c79f06072c5118c3dc8f4135f995c7ebede824` 上记录实际行为，并与 Rust 候选对照。[动态配置编解码](../../crates/ensemble-config/PORTING.md)和[CRD 数据模型](../../crates/zk-api/PORTING.md)已有差分证据。Kubernetes 1.34.1 已执行 CRD、渲染对象及检查点的 API 验证。[控制器迁移记录](../../crates/zk-controller/PORTING.md)列出已对照的动作、状态、删除与 PVC 场景。完整子资源及运行时集成仍需按下表验收。

@@ -1,3 +1,5 @@
+> **历史迁移文档。** 文中的相对链接指向 Go 基线仓库（固定提交 `72c79f06072c5118c3dc8f4135f995c7ebede824`）的目录结构；Go 源码与迁移脚本不在本仓库内。迁移执行证据见 [2026-12-11](2026-12-11/README.md)。当前外部契约以 `config/crd/bases/`、`config/` 清单和 AGENTS.md 为准，冻结行为基线由 `make golden` 持续回放。
+
 # 行为规格与差分测试设计
 
 基线为 `72c79f06072c5118c3dc8f4135f995c7ebede824`。本文件描述源码可见行为和待执行的验证场景。比较规则和首个单元的复跑入口见 [PARITY-CONTRACT.md](PARITY-CONTRACT.md)。历史 Go 测试结果见 [feasibility-report.md](feasibility-report.md)。

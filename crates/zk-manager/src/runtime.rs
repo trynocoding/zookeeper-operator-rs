@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     future, io,
     panic::AssertUnwindSafe,
     sync::{Arc, Mutex},
@@ -10,7 +10,7 @@ use futures::{FutureExt, StreamExt, stream};
 use k8s_openapi::{
     api::{
         apps::v1::StatefulSet,
-        core::v1::{ConfigMap, Pod, Secret, Service},
+        core::v1::{ConfigMap, PersistentVolumeClaim, Pod, Secret, Service},
         policy::v1::PodDisruptionBudget,
     },
     apimachinery::pkg::apis::meta::v1::ObjectMeta,
@@ -20,7 +20,7 @@ use kube::{
     core::NamespaceResourceScope,
     runtime::{
         Controller,
-        controller::{Action, Config},
+        controller::{Action, Config, Error as ControllerError},
         reflector::ObjectRef,
         watcher,
     },
@@ -158,7 +158,18 @@ async fn queue(
     let controller = Controller::new(clusters, watched.clone());
     let store = controller.store();
     let accounts_store = store.clone();
-    let pods = pod_events(api(kube, namespace), watched.clone());
+    let tls_store = store.clone();
+    let claims_store = store;
+    let pods = changed_events(
+        watcher::watcher(api(kube, namespace), watched.clone()),
+        |pod: &Pod| {
+            (
+                pod.status.as_ref().and_then(|status| status.phase.clone()),
+                is_pod_ready(pod),
+                annotation(&pod.metadata, REVISION_ANNOTATION).to_owned(),
+            )
+        },
+    );
     let resync = stream::unfold((), |()| async {
         sleep(WATCH_RESYNC).await;
         Some(((), ()))
@@ -185,24 +196,71 @@ async fn queue(
                 .zip(name)
                 .map(|(namespace, name)| ObjectRef::new(name).within(&namespace))
         })
-        .watches(api::<Secret>(kube, namespace), watched, move |secret| {
-            if secret.type_.as_deref() != Some(JAAS_USERS_SECRET_TYPE) {
-                return Vec::new();
-            }
-            let name = secret.name_any();
-            accounts_store
-                .state_filter(|cluster| {
-                    cluster.metadata.namespace == secret.metadata.namespace
-                        && cluster
-                            .spec
-                            .client_auth
-                            .as_ref()
-                            .is_some_and(|auth| auth.users_secret_name == name)
-                })
-                .into_iter()
-                .map(|cluster| ObjectRef::from_obj(cluster.as_ref()))
-                .collect()
-        })
+        .watches(
+            api::<Secret>(kube, namespace),
+            watched.clone(),
+            move |secret| {
+                let name = secret.name_any();
+                let mut refs: Vec<ObjectRef<ZookeeperCluster>> = Vec::new();
+                if secret.type_.as_deref() == Some(JAAS_USERS_SECRET_TYPE) {
+                    refs.extend(
+                        accounts_store
+                            .state_filter(|cluster| {
+                                cluster.metadata.namespace == secret.metadata.namespace
+                                    && cluster
+                                        .spec
+                                        .client_auth
+                                        .as_ref()
+                                        .is_some_and(|auth| auth.users_secret_name == name)
+                            })
+                            .into_iter()
+                            .map(|cluster| ObjectRef::from_obj(cluster.as_ref())),
+                    );
+                }
+                // External client TLS Secrets carry no ownerReference; without
+                // this mapping their deletion is only noticed on a CR change or
+                // the ten-hour resync.
+                refs.extend(
+                    tls_store
+                        .state_filter(|cluster| {
+                            cluster.metadata.namespace == secret.metadata.namespace
+                                && cluster
+                                    .spec
+                                    .client_tls
+                                    .as_ref()
+                                    .is_some_and(|tls| tls.secret_name == name)
+                        })
+                        .into_iter()
+                        .map(|cluster| ObjectRef::from_obj(cluster.as_ref())),
+                );
+                refs.into_iter()
+                    .collect::<HashSet<_>>()
+                    .into_iter()
+                    .collect::<Vec<_>>()
+            },
+        )
+        .watches_stream(
+            changed_events(watcher::watcher(api(kube, namespace), watched), claim_state),
+            move |claim| {
+                // Retained and recovery PVCs carry the instance label but no
+                // ownerReference to the CR; their events must reach the cluster.
+                let Some(instance) = claim
+                    .labels()
+                    .get("app.kubernetes.io/instance")
+                    .filter(|instance| !instance.is_empty())
+                else {
+                    return Vec::new();
+                };
+                claims_store
+                    .state_filter(|cluster| {
+                        cluster.metadata.namespace == claim.metadata.namespace
+                            && cluster.metadata.name.as_deref() == Some(instance)
+                    })
+                    .into_iter()
+                    .map(|cluster| ObjectRef::from_obj(cluster.as_ref()))
+                    .collect()
+            },
+        )
         .reconcile_all_on(resync)
         .with_config(Config::default().concurrency(1))
         .graceful_shutdown_on(stop.cancelled_owned())
@@ -210,7 +268,19 @@ async fn queue(
     responses
         .for_each(|response| {
             if let Err(error) = response {
-                tracing::warn!(%error, "controller reconciliation failed");
+                // The CR status carries only the top message; the full chain
+                // and the classification belong in the log.
+                match &error {
+                    ControllerError::ReconcilerFailed(cause, object) => {
+                        tracing::warn!(
+                            %object,
+                            category = cause.category(),
+                            chain = %crate::reconcile::error_chain(cause),
+                            "controller reconciliation failed"
+                        );
+                    }
+                    _ => tracing::warn!(%error, "controller reconciliation failed"),
+                }
             }
             future::ready(())
         })
@@ -286,33 +356,43 @@ fn retry(cluster: Arc<ZookeeperCluster>, _: &Error, ctx: Arc<Queue>) -> Action {
     Action::requeue(duration)
 }
 
-fn pod_events(
-    api: Api<Pod>,
-    config: watcher::Config,
-) -> impl futures::Stream<Item = Result<Pod, watcher::Error>> + Send {
-    type PodState = (Option<String>, bool, String);
-    watcher::watcher(api, config)
+// PVC ownership, recovery and finalization read identity, labels and deletion,
+// not status.capacity or conditions. A same-name replacement must still wake us.
+fn claim_state(claim: &PersistentVolumeClaim) -> impl PartialEq + use<> {
+    (
+        claim.metadata.uid.clone(),
+        claim.metadata.labels.clone(),
+        claim.metadata.deletion_timestamp.is_some(),
+    )
+}
+
+fn changed_events<K: Resource + Send, S: PartialEq + Send>(
+    events: impl futures::Stream<Item = Result<watcher::Event<K>, watcher::Error>> + Send,
+    state_of: impl Fn(&K) -> S + Send,
+) -> impl futures::Stream<Item = Result<K, watcher::Error>> + Send {
+    events
         .scan(
-            HashMap::<(String, String), PodState>::new(),
-            |stored, event| {
+            HashMap::<(String, String), S>::new(),
+            move |stored, event| {
                 let output = match event {
                     Ok(watcher::Event::Init) => {
                         stored.clear();
                         None
                     }
                     Ok(watcher::Event::InitDone) => None,
-                    Ok(watcher::Event::Delete(pod)) => {
-                        stored.remove(&pod_key(&pod.metadata));
-                        Some(Ok(pod))
+                    Ok(watcher::Event::Delete(obj)) => {
+                        stored.remove(&object_key(obj.meta()));
+                        Some(Ok(obj))
                     }
-                    Ok(watcher::Event::Apply(pod) | watcher::Event::InitApply(pod)) => {
-                        let state = (
-                            pod.status.as_ref().and_then(|status| status.phase.clone()),
-                            is_pod_ready(&pod),
-                            annotation(&pod.metadata, REVISION_ANNOTATION).to_owned(),
-                        );
-                        let old = stored.insert(pod_key(&pod.metadata), state.clone());
-                        (old.as_ref() != Some(&state)).then_some(Ok(pod))
+                    Ok(watcher::Event::Apply(obj) | watcher::Event::InitApply(obj)) => {
+                        let state = state_of(&obj);
+                        let key = object_key(obj.meta());
+                        if stored.get(&key) == Some(&state) {
+                            None
+                        } else {
+                            stored.insert(key, state);
+                            Some(Ok(obj))
+                        }
                     }
                     Err(error) => Some(Err(error)),
                 };
@@ -322,7 +402,35 @@ fn pod_events(
         .filter_map(future::ready)
 }
 
-fn pod_key(metadata: &ObjectMeta) -> (String, String) {
+#[tokio::test]
+async fn claim_events_ignore_status_only_updates_but_keep_lifecycle_changes() {
+    use watcher::Event::*;
+    let mut claim = PersistentVolumeClaim::default();
+    let mut events = vec![Init, InitApply(claim.clone()), InitDone];
+    claim.status = Some(Default::default());
+    claim.metadata.resource_version = Some("2".into());
+    events.push(Apply(claim.clone()));
+    claim.labels_mut().insert("owner".into(), "new".into());
+    events.push(Apply(claim.clone()));
+    claim.metadata.uid = Some("replacement".into());
+    events.push(Apply(claim.clone()));
+    claim.metadata.deletion_timestamp =
+        Some(serde_json::from_str(r#""2026-01-01T00:00:00Z""#).unwrap());
+    events.extend([
+        Apply(claim.clone()),
+        Delete(claim.clone()),
+        Apply(claim.clone()),
+        Init,
+        InitApply(claim),
+    ]);
+    let output = changed_events(stream::iter(events.into_iter().map(Ok)), claim_state)
+        .collect::<Vec<_>>()
+        .await;
+    assert_eq!(output.len(), 7);
+    assert!(output[1].as_ref().unwrap().labels().contains_key("owner"));
+}
+
+fn object_key(metadata: &ObjectMeta) -> (String, String) {
     (
         metadata.namespace.clone().unwrap_or_default(),
         metadata.name.clone().unwrap_or_default(),

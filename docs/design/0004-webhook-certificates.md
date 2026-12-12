@@ -44,7 +44,7 @@ Chart 的 schema 校验字段为整数，渲染时再校验跨字段关系；`/c
 
 续签窗口应覆盖多次计划检查和预期停机时间。Chart 不从任意 Cron 表达式推断可靠的最长检查间隔；调整调度频率后，应相应调整续签窗口和失联告警阈值。没有用于 Helm 升级时强制换根的开关。
 
-**代码审查入口：** [Helm 值](../../charts/zookeeper-operator-rs/values.yaml)、[schema](../../charts/zookeeper-operator-rs/values.schema.json)、[Job 模板参数](../../charts/zookeeper-operator-rs/templates/_helpers.tpl)、[CLI 参数](../../cmd/certtool/main.go)、[策略校验](../../internal/webhookcert/policy.go)、[签发时间边界](../../internal/webhookcert/cert.go)、[续签判断](../../internal/webhookcert/reconcile.go)。
+**代码审查入口：** [Helm 值](../../charts/zookeeper-operator-rs/values.yaml)、[schema](../../charts/zookeeper-operator-rs/values.schema.json)、[Job 模板参数](../../charts/zookeeper-operator-rs/templates/_helpers.tpl)、[CLI 参数](../../crates/zk-pki/src/flags.rs)、[策略校验](../../crates/zk-pki/src/options.rs)、[签发时间边界](../../crates/zk-pki/src/certificate.rs)、[续签判断](../../crates/zk-pki/src/cluster.rs)。
 
 ## 空信任包可以补齐，非空信任包只能验证
 

@@ -29,7 +29,7 @@ docs/                    设计、运维指南、迁移证据
 
 ```sh
 make build          # cargo build -p zk-manager -p zk-pki
-make docker-build   # 默认 zookeeper-operator-rs:dev
+make docker-build   # 默认 zookeeper-operator:dev，与 config/manager 的镜像引用一致
 ```
 
 镜像入口与 Go 实现一致：`/manager` 和 `/certtool`，运行 UID/GID 65532。
@@ -49,9 +49,12 @@ make test-e2e-helm   # kind 上的 Helm/PKI 生命周期
 ## 部署
 
 ```sh
-make deploy         # Kustomize + certtool bootstrap/inject-ca
+make deploy         # Kustomize + certtool bootstrap/inject-ca，结束前实际探测准入 Webhook
 make sample
 kubectl get zk -w
+
+make undeploy       # 只移除控制器平面，保留 CRD、命名空间和 PVC；有实例时拒绝执行
+make destroy CONFIRM=yes  # 先删除所有实例并等待清理，再删除 CRD、控制器和命名空间，可能丢数据
 ```
 
 或使用 Helm：
@@ -67,8 +70,8 @@ Chart 默认镜像名会在发布时替换为 `ghcr.io/<org>/zookeeper-operator-
 
 推送 `v*` tag 触发 `.github/workflows/release.yaml`：
 
-- 多架构镜像 `ghcr.io/<org>/zookeeper-operator-rs`（amd64/arm64）
-- OCI Chart `ghcr.io/<org>/charts/zookeeper-operator-rs`
+- 多架构镜像 `ghcr.io/<org>/zookeeper-operator-rs`（amd64/arm64），同时推送 `vX.Y.Z` 和 `X.Y.Z` 两个标签
+- OCI Chart `ghcr.io/<org>/charts/zookeeper-operator-rs`；推送前渲染打包后的 Chart，校验所有容器和 Job 镜像与发布标签一致
 - GitHub Release、SBOM 与 cosign 签名
 
 版本从 `0.1.0` 起步，使用独立 semver。
@@ -77,7 +80,7 @@ Chart 默认镜像名会在发布时替换为 `ghcr.io/<org>/zookeeper-operator-
 
 - API 组、Kind、内部资源名、Lease 名、Webhook 路径与 Go 实现保持一致，便于用户选择实现。
 - CRD schema 由本仓库的 `config/crd/bases/` 维护；这是版本化契约，修改时需要同步 `zk-api`、示例和 Chart 副本。
-- 指标和日志不承诺与 Go 实现逐字节一致。迁移期的对照证据保存在 [docs/parity](docs/parity/README.md)。
+- 指标和日志不承诺与 Go 实现逐字节一致。迁移期的对照证据保存在 [docs/parity](docs/parity/PARITY-CONTRACT.md)。
 - 详细使用说明见 [docs/operator-guide.md](docs/operator-guide.md)。
 
 ## 许可
