@@ -38,7 +38,7 @@ test-e2e:
 .PHONY: test-helm
 test-helm:
 	helm lint --namespace zookeeper-operator-system charts/zookeeper-operator-rs
-	cd tests && ZK_TEST_HELM=1 go test ./chart
+	cargo test --locked -p zk-tests --test chart -- --include-ignored
 
 .PHONY: test-e2e-helm
 test-e2e-helm:

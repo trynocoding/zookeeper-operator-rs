@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Provision disposable infrastructure; the Ginkgo suite owns test cases and assertions.
+# Provision disposable infrastructure; the Rust suite owns test cases and assertions.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -13,7 +13,11 @@ export no_proxy="$NO_PROXY"
 operator_image=${ZK_E2E_OPERATOR_IMAGE:-zookeeper-operator:dev}
 zk_tag=${ZK_TAG:-3.9.7}
 zk_image="zookeeper:$zk_tag"
-platform="linux/$(go env GOARCH)"
+case $(uname -m) in
+    x86_64) platform=linux/amd64 ;;
+    aarch64) platform=linux/arm64 ;;
+    *) echo "unsupported kind architecture: $(uname -m)" >&2; exit 1 ;;
+esac
 registry_repo="$registry:5000/zookeeper"
 mirror=''
 
@@ -41,7 +45,19 @@ docker image inspect "$zk_image" >/dev/null 2>&1 || docker pull --platform "$pla
 if [[ -z ${ZK_E2E_OPERATOR_IMAGE:-} ]]; then
     make docker-build IMG="$operator_image"
 fi
-(cd tests && CGO_ENABLED=0 GOOS=linux go build -o "$work/client" ./e2e/client)
+# The probe runs inside the ZooKeeper image. CI uses musl to avoid host glibc dependencies.
+probe_args=()
+if [[ -n ${ZK_PROBE_TARGET:-} ]]; then
+    probe_args+=(--target "$ZK_PROBE_TARGET")
+fi
+# Cargo also honors build.target and build.target-dir from local configuration.
+probe=$(cargo rustc --locked -p zk-tests --bin zk-probe "${probe_args[@]}" \
+    --message-format=json-render-diagnostics -- -C strip=symbols |
+    jq -ser '.[] | select(.reason == "compiler-artifact" and .target.name == "zk-probe" and .executable != null) | .executable')
+cp "$probe" "$work/client"
+docker run --rm --network none -v "$work/client:/tmp/client:ro" --entrypoint /tmp/client \
+    "$zk_image" -endpoint 127.0.0.1:2181 -mode tcp-closed
+cargo test --locked -p zk-tests --test lifecycle --no-run
 
 kind create cluster --name "$cluster" --image "${KIND_NODE_IMAGE:-kindest/node:v1.35.0}" --wait 120s --config - <<'YAML'
 kind: Cluster
@@ -117,9 +133,4 @@ if [[ -n ${ZK_E2E_CERTTOOL:-} ]]; then
 fi
 make deploy
 export ZK_E2E_KUBECONFIG="$KUBECONFIG" ZK_E2E_PROBE="$work/client" ZK_E2E_REGISTRY="$registry_repo" ZK_TAG="$zk_tag"
-# Let Ginkgo time out first so it can report and run diagnostic/cleanup nodes.
-# The CI job also needs time to build, provision, and tear down the cluster.
-seed=()
-if [[ -n ${ZK_E2E_SEED:-} ]]; then seed=(-ginkgo.seed="$ZK_E2E_SEED"); fi
-(cd tests && go test ./e2e -count=1 -v -timeout=36m -ginkgo.timeout=30m -ginkgo.v \
-    -ginkgo.fail-on-empty -ginkgo.label-filter="${E2E_LABEL_FILTER:-}" "${seed[@]}")
+timeout -k 30s 36m cargo test --locked -p zk-tests --test lifecycle -- --ignored --nocapture
