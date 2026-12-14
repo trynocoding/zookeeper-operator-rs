@@ -1,16 +1,8 @@
-# ZooKeeper Operator（Rust）
+# ZooKeeper Operator 操作指南
 
-在 Kubernetes 上管理 Apache ZooKeeper 3.8.x / 3.9.x：部署、在线扩缩容、滚动升级、停止恢复、PVC 保留。
+通过 `zookeeper.operator.io/v1alpha1` 的 `ZookeeperCluster`（短名 `zk`）管理 ZooKeeper 3.8.x 和 3.9.x。Operator 使用 ZooKeeper 的 `reconfig` 接口调整成员表。容器脚本负责启动进程，就绪探针负责检查健康状态。
 
-API 是 `zookeeper.operator.io/v1alpha1` 的 `ZookeeperCluster`，短名 `zk`。实现是独立的 Rust workspace（`kube-rs` 运行时），与 Go 实现共享 CRD 身份但不可同时安装。成员变更走 ZooKeeper 3.5+ 的 `reconfig`，由 Operator 里的 Rust 客户端执行。容器脚本和 readiness 探针只负责启动和健康检查，不改成员表。
-
-设计文档：
-
-- [重设计](design/0001-redesign.md)：API 和整体设计
-- [实现说明](design/0002-implementation-notes.md)：实现中踩过的坑
-- [三节点安全契约](design/0003-quorum-safety.md)：三节点验证后的行为契约
-
-构建和测试使用 Rust 1.96.0（由 `rust-toolchain.toml` 固定），不需要 Go 工具链。CRD 不使用 CEL；Chart 要求 Kubernetes 1.34+，完整生命周期回归在 kind v1.35.0 上用 ZooKeeper 3.9.7 执行（`ZK_TAG=3.8.4` 覆盖 3.8.x）。历史 Go 基线的对照证据见 [docs/parity](parity/PARITY-CONTRACT.md)。
+首次部署请从[快速开始](#快速开始)选择 Helm 或 Kustomize。每个 Kubernetes 集群只安装一套管理该 API 的控制器，以免多个控制器同时修改成员表和工作负载。安装后可按[示例指南](../config/samples/README.md)验证客户端访问和集群变更。
 
 ## 功能
 
@@ -148,7 +140,7 @@ Conditions 都带 `observedGeneration`：
 
 Event 覆盖无效配置、成员增删失败、Pod 重启、操作完成、PVC 保留和未验证卷等。
 
-ZooKeeper 的 Prometheus provider 可以打开，默认 7000。Operator 自己用 Rust Prometheus registry 暴露与 controller-runtime 同名的指标家族（`controller_runtime_reconcile_total`、`controller_runtime_reconcile_time_seconds`、`controller_runtime_webhook_requests_total`、`rest_client_requests_total`、`leader_election_master_status` 等），便于沿用既有仪表盘。
+ZooKeeper 的 Prometheus provider 可以打开，默认 7000。Operator 通过 Prometheus 暴露调谐、准入、API 请求和选主指标（`controller_runtime_reconcile_total`、`controller_runtime_reconcile_time_seconds`、`controller_runtime_webhook_requests_total`、`rest_client_requests_total`、`leader_election_master_status` 等）。
 
 ### 安全和准入
 
@@ -288,7 +280,7 @@ flowchart LR
 ### 可观测性
 
 - 没有 ServiceMonitor、PrometheusRule、Grafana dashboard 或告警规则。打开那两个字段会被 webhook 拒绝。
-- 没有自定义的 `zookeeper_operator_*` 指标；Operator 暴露与 controller-runtime 同名的指标家族（Rust 实现），另有 ZooKeeper 自己的 metrics provider。
+- 没有自定义的 `zookeeper_operator_*` 指标；Operator 和 ZooKeeper 分别暴露指标，需要分别配置采集。
 - admin/metrics Service 总会创建，保留稳定的 Service 名称；禁用对应功能后，新 Pod 不再声明或监听对应目标端口。
 - 成员运行时信息依赖 AdminServer 或 4lw。网络分区或 AdminServer/4lw 探测失败时可能显示 Unknown，不能把它当成客户端可用性的唯一证据。
 - `Degraded` 只在曾经 Available 或已经处于 QuorumLost 时置 True。新集群从未形成 quorum 时，主要看 `Available=False`。
@@ -300,7 +292,7 @@ flowchart LR
 - Deployment 默认 1 副本；leader election（Lease `zookeeper-operator.zookeeper.operator.io`）支持把副本扩到 2 做高可用，故障切换已实测验证，但没有独立的多副本清单。
 - Chart 要求 Kubernetes 1.34+（`kubeVersion`），完整生命周期回归在 kind v1.35.0 上执行。CRD 不使用 CEL，更旧版本没有逐个验证。
 - 发布流水线构建 Linux amd64/arm64 多架构镜像，附 SBOM 和 cosign 签名，并发布 OCI Helm Chart。没有 OLM bundle。
-- Operator 只支持干净安装，不接管旧开发版 Operator/CRD 管理的集群，也不提供从 Pravega Operator 迁移的工具。ZooKeeper 自身的滚动更新仍受支持。
+- Operator 只支持全新安装，不接管其他控制器管理的集群。ZooKeeper 自身的滚动更新仍受支持。
 - 不支持 sidecar、额外 volume、额外 volumeMount、自定义 initContainer。Pod 模板由 Operator 生成。
 - 不支持 HPA。scale 子资源能用，但 HPA 和成员变更并发时很容易把 quorum 弄丢。
 - 集群名必须是 DNS-1035 label 且不超过 54 字符，为生成的 Service 名预留后缀空间。
@@ -635,27 +627,16 @@ spec:
 
 完整字段和默认值见 [`crates/zk-api/src/spec.rs`](../crates/zk-api/src/spec.rs) 和版本化 CRD [`config/crd/bases/zookeeper.operator.io_zookeeperclusters.yaml`](../config/crd/bases/zookeeper.operator.io_zookeeperclusters.yaml)。
 
-## 和参考实现的关系
-
-| | pravega | Stackable | 本项目 |
-|---|---|---|---|
-| 成员变更 | 容器脚本 + Kotlin | 静态成员 | Rust 原生 reconfig，CAS，一次 ±1 |
-| 升级顺序 | StatefulSet 默认 | StatefulSet 默认 | follower 先、leader 后、逐个 |
-| 资源管理 | 手写同步 | SSA | SSA + 归属校验 |
-| 平台依赖 | 无 | Stackable 组件 | 无 |
-
-设计取舍写在 [`design/0001-redesign.md`](design/0001-redesign.md)。本项目与 Go 实现是同一 API 的两个可选实现，不可同时安装；行为差异以 [docs/parity](parity/PARITY-CONTRACT.md) 的对照契约为准。
-
 ## 测试
 
 ```bash
 make lint           # cargo fmt --check + clippy -D warnings
 make test           # Rust workspace 单元/性质测试
-make golden         # 冻结 JSONL fixture 回放（338 例，Rust oracle）
+make golden         # 冻结 JSONL fixture 回放
 make test-helm      # Helm lint + Chart 渲染一致性（zk-tests）
 ```
 
-`make test-e2e` 在 Linux 上需要 Docker、kind、kubectl、OpenSSL、curl、jq 和 GNU timeout。脚本用独立 kubeconfig 部署到临时三节点 kind 集群，再串行运行 [`tests/e2e/`](../tests/e2e/) 下的 Rust 黑盒测试。CI 默认运行全部 21 个场景；`make test` 只检查样例覆盖和本地逻辑，不启动 kind。`E2E_LABEL_FILTER` 支持样例名、标签以及 `!`、`&&`、`||`，未匹配任何场景时测试失败。默认按固定顺序运行；设置 `ZK_E2E_SEED` 为非负整数，可打乱顺序并用相同的种子复现。
+`make test-e2e` 在 Linux 上需要 Docker、kind、kubectl、OpenSSL、curl、jq 和 GNU timeout。脚本用独立 kubeconfig 部署到临时三节点 kind 集群，再串行运行 [`tests/e2e/`](../tests/e2e/) 下的 Rust 黑盒测试。CI 默认运行全部场景。`make test` 只检查样例覆盖和本地逻辑，不启动 kind。`E2E_LABEL_FILTER` 支持样例名、标签以及 `!`、`&&`、`||`，未匹配任何场景时测试失败。默认按固定顺序运行；设置 `ZK_E2E_SEED` 为非负整数，可打乱顺序并用相同的种子复现。
 
 套件运行限时 30 分钟，包含初始化和场景清理。超时后停止执行，保留时间收集诊断信息。外层 GNU timeout 在 36 分钟时终止测试进程，脚本随后清理临时集群。
 
@@ -701,7 +682,6 @@ cargo run -p zk-kubernetes --example zk-kubernetes-probe
 - `ZookeeperZnode` CRD：chroot 自助服务、每租户 discovery。
 - ServiceMonitor、PrometheusRule、Grafana dashboard。
 - PVC 在线扩容。
-- 从 pravega CR 的迁移工具。
 - OLM bundle（multi-arch 镜像、SBOM、cosign 和 Helm Chart 已在发布流水线中提供）。
 - 多集群调谐并发与公平性、ZooKeeper 外部状态的带抖动周期观测、按错误分类的有界退避。
 - 故障注入与长稳验收（节点故障、网络分区、存储异常、备份恢复、持续业务写入）。

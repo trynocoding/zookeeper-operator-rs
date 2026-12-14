@@ -6,9 +6,9 @@
 
 | Go 合同 | Rust 实现 | 代表样本 |
 | --- | --- | --- |
-| CR/list 的 GVK、元信息、状态和有序列表 | [`lib.rs`](src/lib.rs)、[`status.rs`](src/status.rs) | `list-null-items`、`list-empty-items`、`metadata-pointer-zero-and-signed-time`、`status-subresource` |
-| `spec` 下的值字段、指针和集合 | [`spec.rs`](src/spec.rs)、[`serde_compat.rs`](src/serde_compat.rs) | `omitted`、`null-optionals`、`explicit-false-and-zero`、`embedded-kubernetes-empties` |
-| 存储容量、JVM 堆大小和资源请求/限制 | [`quantity.rs`](src/quantity.rs)、[`kubernetes.rs`](src/kubernetes.rs) | `quantity-forms`、`quantities-token-precision`、`quantity-cached-spellings`、`quantity-invalid-suffix` |
+| CR/list 的 GVK、元信息、状态和有序列表 | [`lib.rs`](../../../../crates/zk-api/src/lib.rs)、[`status.rs`](../../../../crates/zk-api/src/status.rs) | `list-null-items`、`list-empty-items`、`metadata-pointer-zero-and-signed-time`、`status-subresource` |
+| `spec` 下的值字段、指针和集合 | [`spec.rs`](../../../../crates/zk-api/src/spec.rs)、[`serde_compat.rs`](../../../../crates/zk-api/src/serde_compat.rs) | `omitted`、`null-optionals`、`explicit-false-and-zero`、`embedded-kubernetes-empties` |
+| 存储容量、JVM 堆大小和资源请求/限制 | [`quantity.rs`](../../../../crates/zk-api/src/quantity.rs)、[`kubernetes.rs`](../../../../crates/zk-api/src/kubernetes.rs) | `quantity-forms`、`quantities-token-precision`、`quantity-cached-spellings`、`quantity-invalid-suffix` |
 
 ## 证据与行为边界
 

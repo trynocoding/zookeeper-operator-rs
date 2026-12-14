@@ -6,11 +6,11 @@
 
 | Go 调用 | Rust 实现 |
 | --- | --- |
-| `observe` 中的 StatefulSet 与 Pod live read、`observeExternalClient` | [资源观测](src/operations.rs) |
-| `apply`、`applyOwnedObject`、`keepRunningRevision` | [有序资源申请及运行配置保护](src/apply.rs) |
-| `csaupgrade.UpgradeManagedFieldsPatch` | [Update 字段迁移](src/managed_fields.rs) |
-| `checkpoint`、状态与 finalizer 补丁、PVC 检查、删除与 eviction | [API 调用](src/operations.rs) |
-| client-go LeaseLock、controller-runtime 默认选主参数 | [Lease 获取及续签](src/lease.rs) |
+| `observe` 中的 StatefulSet 与 Pod live read、`observeExternalClient` | [资源观测](../../../../crates/zk-kubernetes/src/operations.rs) |
+| `apply`、`applyOwnedObject`、`keepRunningRevision` | [有序资源申请及运行配置保护](../../../../crates/zk-kubernetes/src/apply.rs) |
+| `csaupgrade.UpgradeManagedFieldsPatch` | [Update 字段迁移](../../../../crates/zk-kubernetes/src/managed_fields.rs) |
+| `checkpoint`、状态与 finalizer 补丁、PVC 检查、删除与 eviction | [API 调用](../../../../crates/zk-kubernetes/src/operations.rs) |
+| client-go LeaseLock、controller-runtime 默认选主参数 | [Lease 获取及续签](../../../../crates/zk-kubernetes/src/lease.rs) |
 
 默认的资源写入先读取整组对象并核对控制者 UID。缺失对象使用 Create 保留名称。下一轮将该 field manager 的 Create 字段迁入 Apply 字段，在同一 manager 下用 force SSA 更新，以便删去已禁用的端口。迁移补丁和 Apply 分别使用各自读到的 resourceVersion，转换可能分配新版本。使用旧版本继续 Apply 会与刚完成的 managedFields 更新冲突。已经由其他 field manager 写入的注解保持独立。[Go apply](https://github.com/zookeeper-operator/zookeeper-operator/blob/72c79f06072c5118c3dc8f4135f995c7ebede824/internal/controller/cluster_controller.go#L582-L648) · [Go 迁移入口](https://github.com/zookeeper-operator/zookeeper-operator/blob/72c79f06072c5118c3dc8f4135f995c7ebede824/internal/controller/ownership.go#L47-L54) · [client-go v0.34.1](https://github.com/kubernetes/client-go/blob/v0.34.1/util/csaupgrade/upgrade.go#L121-L174)
 

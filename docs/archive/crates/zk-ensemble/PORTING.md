@@ -6,11 +6,11 @@
 
 | Go 路径 | Rust 实现 |
 | --- | --- |
-| `Dial`、`DialSASL`、`SuperUserDigest`、`Config` | [会话、认证与配置读取](src/session.rs) |
-| `Status`、`memberStatus`、`fourLetterMode` | [AdminServer 与 4lw 观测](src/probe.rs) |
-| `AddMember`、`RemoveMember`、`ConfirmConfig` | [版本 CAS 与 quorum 确认](src/session.rs) |
+| `Dial`、`DialSASL`、`SuperUserDigest`、`Config` | [会话、认证与配置读取](../../../../crates/zk-ensemble/src/session.rs) |
+| `Status`、`memberStatus`、`fourLetterMode` | [AdminServer 与 4lw 观测](../../../../crates/zk-ensemble/src/probe.rs) |
+| `AddMember`、`RemoveMember`、`ConfirmConfig` | [版本 CAS 与 quorum 确认](../../../../crates/zk-ensemble/src/session.rs) |
 
-TLS 连接使用 Pod IP 建立 TCP，证书和 SNI 使用 Client Service DNS 名。本地依赖补丁把这两个输入分开，保留链和身份校验。验证使用只包含测试 DNS SAN 的证书，在通过 IP 拨号的场景比较正确身份和错误身份。AdminServer 依次读 `zabstate` 与 `leader`，只接受处于 broadcast 且两次结果的成员和 leader 身份一致的观测。4lw 保留未知 Voting 与 LeaderID。[Go 会话入口](https://github.com/zookeeper-operator/zookeeper-operator/blob/72c79f06072c5118c3dc8f4135f995c7ebede824/internal/ensemble/client.go#L31-L110) · [Go 成员探针](https://github.com/zookeeper-operator/zookeeper-operator/blob/72c79f06072c5118c3dc8f4135f995c7ebede824/internal/ensemble/client.go#L219-L331) · [依赖改动](../../third_party/zookeeper-client/LOCAL-CHANGES.md)
+TLS 连接使用 Pod IP 建立 TCP，证书和 SNI 使用 Client Service DNS 名。本地依赖补丁把这两个输入分开，保留链和身份校验。验证使用只包含测试 DNS SAN 的证书，在通过 IP 拨号的场景比较正确身份和错误身份。AdminServer 依次读 `zabstate` 与 `leader`，只接受处于 broadcast 且两次结果的成员和 leader 身份一致的观测。4lw 保留未知 Voting 与 LeaderID。[Go 会话入口](https://github.com/zookeeper-operator/zookeeper-operator/blob/72c79f06072c5118c3dc8f4135f995c7ebede824/internal/ensemble/client.go#L31-L110) · [Go 成员探针](https://github.com/zookeeper-operator/zookeeper-operator/blob/72c79f06072c5118c3dc8f4135f995c7ebede824/internal/ensemble/client.go#L219-L331) · [依赖改动](../../../../third_party/zookeeper-client/LOCAL-CHANGES.md)
 
 `ensemble-parity.sh` 为 Go 与 Rust 分别用同一个 ZooKeeper 3.9.7 镜像启动三节点 ensemble。对照包含 digest、SASL DIGEST-MD5 + TLS、AdminServer、明文 4lw 和成员移除。先用错误版本证明服务端返回版本冲突且原版本保留，再发出一次有效 CAS。探针关闭该会话并从新会话确认实际成员列表和版本，最后向确认 znode 执行写入并重新读取配置。SHA-256 镜像、故障注入时刻与请求日志由脚本记录。
 

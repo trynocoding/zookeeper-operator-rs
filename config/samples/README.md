@@ -9,7 +9,7 @@
 | [`zk_v1alpha1_zookeepercluster.yaml`](zk_v1alpha1_zookeepercluster.yaml) | 3 节点起步；[在线扩缩容和自动滚动](#在线扩缩容和自动滚动) |
 | [`zk_production.yaml`](zk_production.yaml) | 5 节点、独立事务日志卷、固定堆、PDB；每个副本使用 20Gi + 10Gi |
 | [`zk_production_small.yaml`](zk_production_small.yaml) | 资源较少的环境：3 节点、每个副本使用 2Gi + 1Gi |
-| [`zk_single_node_dev.yaml`](zk_single_node_dev.yaml) | 单节点、临时卷；Pod 重建会丢数据，[默认不允许有停机的滚动](../../README.md#单节点和双节点) |
+| [`zk_single_node_dev.yaml`](zk_single_node_dev.yaml) | 单节点、临时卷；Pod 重建会丢数据，[默认不允许有停机的滚动](../../docs/operator-guide.md#单节点和双节点) |
 | [`zk_manual_upgrade.yaml`](zk_manual_upgrade.yaml) | [手动审批滚动](#手动审批滚动) |
 | [`zk_paused.yaml`](zk_paused.yaml) | [暂停调谐和恢复](#暂停调谐和恢复) |
 | [`zk_stopped.yaml`](zk_stopped.yaml) | [计划停机和原地恢复](#计划停机和原地恢复) |
@@ -156,7 +156,7 @@ wait_ready zk-stopped
 kubectl -n default exec zk-stopped-0 -c zookeeper -- zkCli.sh -server zk-stopped-client:2181 get /demo-stop
 ```
 
-应读到 `kept`。如果已经删除了 CR，请按[数据保留与恢复](../../README.md#数据保留与恢复)核对原成员和卷，不要直接重建同名集群来尝试接管。
+应读到 `kept`。如果已经删除了 CR，请按[数据保留与恢复](../../docs/operator-guide.md#数据保留与恢复)核对原成员和卷，不要直接重建同名集群来尝试接管。
 
 ## LoadBalancer 和外部地址发现
 
@@ -191,7 +191,7 @@ kubectl get nodes -o wide
 
 ## 客户端 TLS 和证书续期
 
-这个示例创建独立集群 `zk-tls`，不会修改基础集群 `zk`。以下使用临时测试 CA；如果已有证书，直接按[证书配置](../../README.md#为客户端启用-tls)创建不可变 Secret。默认 SAN 是 `zk-tls-client.default.svc.cluster.local`；修改集群域或命名空间时也要改这里。
+这个示例创建独立集群 `zk-tls`，不会修改基础集群 `zk`。以下使用临时测试 CA；如果已有证书，直接按[证书配置](../../docs/operator-guide.md#为客户端启用-tls)创建不可变 Secret。默认 SAN 是 `zk-tls-client.default.svc.cluster.local`；修改集群域或命名空间时也要改这里。
 
 ```bash
 tls_dir=$(mktemp -d)
@@ -242,7 +242,7 @@ kubectl -n default get pods -l app.kubernetes.io/instance=zk-tls \
 zk_tls get /demo-tls
 ```
 
-三行 Pod 输出都应是 `zk-tls-server-v2`，读操作应返回 `kept`。确认无其他用户引用后再删除旧 Secret。TLS 只保护客户端连接，不加密成员之间的流量，也不要求客户端证书。[更多限制](../../README.md#为客户端启用-tls)
+三行 Pod 输出都应是 `zk-tls-server-v2`，读操作应返回 `kept`。确认无其他用户引用后再删除旧 Secret。TLS 只保护客户端连接，不加密成员之间的流量，也不要求客户端证书。[更多限制](../../docs/operator-guide.md#为客户端启用-tls)
 
 ## 客户端 JAAS 认证
 

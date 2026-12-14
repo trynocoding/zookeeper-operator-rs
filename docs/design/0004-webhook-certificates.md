@@ -1,4 +1,4 @@
-# 0004：由 Helm 安装并自动续签 Webhook 证书
+# Webhook 证书管理与自动续签
 
 ## 摘要
 
@@ -6,7 +6,7 @@ Operator Chart 不依赖 cert-manager。两个 Helm Hook Job 安排首次签发�
 
 ## 证书管理不放进 Operator
 
-原安装脚本先创建证书，再部署 Webhook，最后填充信任包。这个次序必须保留：Operator 容器在挂载证书后才能启动，而注入需要 Webhook 配置对象已经存在。把签发放进 Operator 启动过程会打破第一个依赖，还会把 CA 私钥或证书写权限交给长期运行的进程。只做安装 Job 则无法从叶证书到期中恢复。因此在同一镜像中提供 `/manager` 和 `/certtool`，后者也供开发用的 `make deploy` 调用。
+安装流程先创建证书，再部署 Webhook，最后填充信任包。这个次序必须保留：Operator 容器在挂载证书后才能启动，而注入需要 Webhook 配置对象已经存在。把签发放进 Operator 启动过程会打破第一个依赖，还会把 CA 私钥或证书写权限交给长期运行的进程。只做安装 Job 则无法从叶证书到期中恢复。因此在同一镜像中提供 `/manager` 和 `/certtool`，后者也供开发用的 `make deploy` 调用。
 
 | 阶段 | 控制流 | 凭据与权限 |
 | --- | --- | --- |
@@ -59,15 +59,15 @@ Webhook Service 的 `<service>.<namespace>.svc` 是证书身份，安装后不�
 | 两份 Secret 的公开 CA 不是同一张证书，信任包遗漏签发 CA，或证书/SAN/密钥不匹配 | 拒绝修改，保留原数据 |
 | 原签发 Secret 丢失，但 Webhook 或服务端 Secret 仍在 | 拒绝生成新根，从备份恢复或手工换根 |
 
-对非空 `caBundle`，按证书 DER 内容比较 PEM 集合成员，不要求只放一个根，也不依赖 PEM 顺序。滚动续签只替换 `tls.crt` 和 `tls.key`，Kubelet 更新 Secret 投影后，controller-runtime 热加载；这不是即时操作。部署就绪与 `/metrics` 都不能替代实际准入请求。
+对非空 `caBundle`，按证书 DER 内容比较 PEM 集合成员，不要求只放一个根，也不依赖 PEM 顺序。滚动续签只替换 `tls.crt` 和 `tls.key`，kubelet 更新 Secret 投影后，manager 每秒检查挂载文件。读取或解析新证书失败时，manager 继续使用内存中的证书，下一轮再试。部署就绪与 `/metrics` 都不能替代实际准入请求。
 
 ## 交付与验证边界
 
-首版的基线是 Helm CLI 3.19、Kubernetes 1.34+、单 release、单独的已有 workload 命名空间。安装和升级使用 `--atomic`，手工回滚使用 `--wait`。不支持 `--force`、`--take-ownership`、`--no-hooks`、只渲染后应用 YAML，或尚未验证的 GitOps Hook 编排。Chart 不创建 Namespace，也不部署业务实例。卸载删除 `ValidatingWebhookConfiguration`，保留 `crds/` 安装的 CRD 和工具创建的证书 Secret；Helm 不自动升级 `crds/` 里的已有 CRD。
+部署环境要求为 Helm CLI 3.19、Kubernetes 1.34+、单 release、单独的已有 workload 命名空间。安装和升级使用 `--atomic`，手工回滚使用 `--wait`。不支持 `--force`、`--take-ownership`、`--no-hooks`、只渲染后应用 YAML，或尚未验证的 GitOps Hook 编排。Chart 不创建 Namespace，也不部署业务实例。卸载删除 `ValidatingWebhookConfiguration`，保留 `crds/` 安装的 CRD 和工具创建的证书 Secret；Helm 不自动升级 `crds/` 里的已有 CRD。
 
 安装中仍可能有短暂的 fail-closed 窗口。`--atomic` 在首装失败时尝试卸载。若卸载也失败，先用 `helm list --all` 和 `kubectl get validatingwebhookconfiguration ... -o yaml` 查明归属，再重试卸载；仅在确认该 release 不再运行且不能通过 Helm 恢复时，手工删除它遗留的 Webhook 配置。不要通过设置 `failurePolicy: Ignore` 消除故障信号。验收时应同时验证合法 CR 通过和非法端口冲突被业务校验拒绝。
 
-`make test-helm` 校验 Chart 默认值与 Go 默认值一致、自定义值传入两个签发任务、非法值在渲染时被拒绝，以及生成文件一致性。Go 单测验证策略变更不影响已发证书、调整窗口后按预期续签、现有 CA 剩余寿命不足时拒签，以及手工生成新根时应用自定义值。`make test-e2e-helm` 在独立 kind 集群使用实际 Helm 和 API Server，验证非默认有效期、升级与回滚保留证书、CronJob 按配置续签，以及失败清理、双 CA、私钥恢复和卸载重装。没有为未发布的开发版 Kustomize 安装提供原地迁移。
+`make test-helm` 校验 Chart 的默认证书策略、自定义值传入两个签发任务、非法值在渲染时被拒绝，以及生成文件一致性。`zk-pki` 单元测试验证策略变更不影响已发证书、调整窗口后按预期续签、现有 CA 剩余寿命不足时拒签，以及手工生成新根时应用自定义值。`make test-e2e-helm` 在独立 kind 集群使用实际 Helm 和 API Server，验证非默认有效期、升级与回滚保留证书、CronJob 按配置续签，以及失败清理、双 CA、私钥恢复和卸载重装。
 
 ## 运维手册
 
@@ -187,7 +187,7 @@ probe
    update_secret "$SERVING" "$WORK/new/ca.crt" "$WORK/new/tls.crt" "$WORK/new/tls.key"
    ```
 
-4. 查看每个 `app.kubernetes.io/instance=$RELEASE,app.kubernetes.io/component=manager` 的 Pod。逐一运行 `kubectl -n "$NS" port-forward pod/<pod> 9443:9443`，另开终端查看对外证书，核对指纹等于新叶证书。Secret 投影有延迟；`Updated current TLS certificate` 日志只作辅助。随后再做服务端 dry-run；两项均成功才执行 `update_bundle "$WORK/new/ca.crt"`。切换验证失败时保留双 CA，优先恢复两份 Secret 到同一根，不继续删根。
+4. 查看每个 `app.kubernetes.io/instance=$RELEASE,app.kubernetes.io/component=manager` 的 Pod。逐一运行 `kubectl -n "$NS" port-forward pod/<pod> 9443:9443`，另开终端查看对外证书，核对指纹等于新叶证书。Secret 投影有延迟；`webhook TLS certificate updated` 日志只作辅助。随后再做服务端 dry-run；两项均成功才执行 `update_bundle "$WORK/new/ca.crt"`。切换验证失败时保留双 CA，优先恢复两份 Secret 到同一根，不继续删根。
 
    ```bash
    openssl x509 -in "$WORK/new/tls.crt" -noout -fingerprint -sha256

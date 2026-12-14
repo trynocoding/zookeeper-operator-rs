@@ -4,9 +4,9 @@
 
 固定 Go 基线为 `72c79f06072c5118c3dc8f4135f995c7ebede824`。Rust 入口实现 `version`、`bootstrap`、`inject-ca`、`renew` 和 `new-root`，可用 Rust 1.96.0 执行 `cargo build --locked -p zk-pki --bin certtool`。
 
-- [命令与参数](src/main.rs)保持退出码、错误诊断、配置回退和离线目录写入。[Go 参数与分派](../../../cmd/certtool/main.go)
-- [证书生成与校验](src/certificate.rs)使用 P-256、PKCS#8、随机序列号，校验 CA 与叶证书关系、服务 DNS、有效期和已有私钥。续签保持原签发 CA，从重叠信任包中匹配 DER。[Go 证书处理](../../../internal/webhookcert/cert.go)
-- [Kubernetes 写入](src/cluster.rs)在写入前校验 Helm 所有权与 Webhook Service 引用。签发和 serving Secret 相互独立。更新保留其他字段并附带读取的版本。CA 注入以 JSON Patch 的 `test` 校验 Webhook 对象版本。[Go PKI 生命周期](../../../internal/webhookcert/reconcile.go)
+- [命令与参数](../../../../crates/zk-pki/src/main.rs)保持退出码、错误诊断、配置回退和离线目录写入。[Go 参数与分派](../../../cmd/certtool/main.go)
+- [证书生成与校验](../../../../crates/zk-pki/src/certificate.rs)使用 P-256、PKCS#8、随机序列号，校验 CA 与叶证书关系、服务 DNS、有效期和已有私钥。续签保持原签发 CA，从重叠信任包中匹配 DER。[Go 证书处理](../../../internal/webhookcert/cert.go)
+- [Kubernetes 写入](../../../../crates/zk-pki/src/cluster.rs)在写入前校验 Helm 所有权与 Webhook Service 引用。签发和 serving Secret 相互独立。更新保留其他字段并附带读取的版本。CA 注入以 JSON Patch 的 `test` 校验 Webhook 对象版本。[Go PKI 生命周期](../../../internal/webhookcert/reconcile.go)
 
 ## 进程与真实 API 对照
 

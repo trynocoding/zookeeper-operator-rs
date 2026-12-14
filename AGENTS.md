@@ -2,7 +2,7 @@
 
 ## Project Stage
 
-This is the independent Rust implementation of the `zookeeper.operator.io` API. It shares the CRD identity with the Go implementation but must not import, build, test against, or release through the Go repository. The project is unreleased; validate the current branch from a clean installation.
+ZooKeeper Operator is a Rust workspace that manages the `zookeeper.operator.io` API. The project is unreleased. Validate the current branch from a clean installation. Keep builds, tests and releases self-contained in this repository.
 
 ## Structure
 
@@ -25,7 +25,7 @@ Use Rust 1.96.0 from `rust-toolchain.toml`.
 ## Rules
 
 - Do not introduce Go source or a Go toolchain dependency in the product, tests, Dockerfile, CI, or release workflow. Use prebuilt kind and kubectl binaries.
-- Keep the shared external contract stable: API group/kind, resource names, Lease name, Webhook path, manager flags, certtool subcommands, and Chart values.
+- Keep the external contract stable: API group/kind, resource names, Lease name, Webhook path, manager flags, certtool subcommands, and Chart values.
 - Treat `config/crd/bases/` as a versioned API contract. When changing the schema, update `zk-api`, the CRD YAML, samples, and the Chart copy together, then run `make golden` and the E2E suite.
-- The Go and Rust implementations are alternatives, never co-installable. Document any behavior that differs from the Go baseline.
+- Install only one Operator for this API per cluster. Document current behavior from this repository’s API, manifests, source and tests. Keep historical migration records separate from user and contributor guides.
 - Run `make chart-sync` after editing `config/` and include the resulting Chart changes.

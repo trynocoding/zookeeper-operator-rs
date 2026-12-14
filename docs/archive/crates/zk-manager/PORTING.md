@@ -6,10 +6,10 @@
 
 | 边界 | 实现 |
 | --- | --- |
-| Kubernetes watch 与选主 | [队列](src/runtime.rs)先取得指定 Lease 再启动调谐。每个运行副本启动 HTTPS 与探针。Pod 按 phase、Ready 和 revision 变化触发调谐，用户账户 Secret 通过引用定位相关 CR。失去 Lease 时退出，SIGTERM 停止接受新的调谐并取消在途请求。 |
-| 调谐 | [调谐执行器](src/reconcile.rs)执行 finalizer、暂停、检查点、发布、重配置、滚动和写状态。检查点按读取版本持久化并结束本轮。缩容先确认 ZooKeeper 配置版本，随后发布副本数。滚动前应用预算并检查实际 Eviction 结果。 |
-| 观测与客户端 TLS | [观测](src/observe.rs)使用现有 Pod IP 建立 digest 或 SASL 会话。[TLS](src/client_tls.rs)检查 immutable Secret、私钥、证书链、Service DNS 和运行模板的 CA hash，连接使用 Service SNI。 |
-| Admission 与运行接口 | [AdmissionReview](src/admission.rs)返回同版本封装、请求 UID、结构化原因和 HTTP 结果。[监听器](src/server.rs)提供健康与就绪状态、证书过期时间和 HTTPS。证书投影目录切换后读取同一代证书与私钥，校验成功后才替换正在服务的证书。 |
+| Kubernetes watch 与选主 | [队列](../../../../crates/zk-manager/src/runtime.rs)先取得指定 Lease 再启动调谐。每个运行副本启动 HTTPS 与探针。Pod 按 phase、Ready 和 revision 变化触发调谐，用户账户 Secret 通过引用定位相关 CR。失去 Lease 时退出，SIGTERM 停止接受新的调谐并取消在途请求。 |
+| 调谐 | [调谐执行器](../../../../crates/zk-manager/src/reconcile.rs)执行 finalizer、暂停、检查点、发布、重配置、滚动和写状态。检查点按读取版本持久化并结束本轮。缩容先确认 ZooKeeper 配置版本，随后发布副本数。滚动前应用预算并检查实际 Eviction 结果。 |
+| 观测与客户端 TLS | [观测](../../../../crates/zk-manager/src/observe.rs)使用现有 Pod IP 建立 digest 或 SASL 会话。[TLS](../../../../crates/zk-manager/src/client_tls.rs)检查 immutable Secret、私钥、证书链、Service DNS 和运行模板的 CA hash，连接使用 Service SNI。 |
+| Admission 与运行接口 | [AdmissionReview](../../../../crates/zk-manager/src/admission.rs)返回同版本封装、请求 UID、结构化原因和 HTTP 结果。[监听器](../../../../crates/zk-manager/src/server.rs)提供健康与就绪状态、证书过期时间和 HTTPS。证书投影目录切换后读取同一代证书与私钥，校验成功后才替换正在服务的证书。 |
 
 ## Kubernetes 1.34.1 进程验收
 

@@ -6,9 +6,9 @@
 
 | Go 行为 | Rust 入口 | 对照用例 |
 | --- | --- | --- |
-| `ParseConfig` | [`parse_config`](src/parser.rs) | `existing-parse-sorted-members`、`existing-no-dynamic-config`，以及版本、排序和缺失字段边界。 |
-| `parseMember` | [`parse_member`](src/parser.rs)，由 `parse_config` 调用 | 四种 `existing-*` 畸形成员及重复成员用例，另有角色、端口、IPv6、控制字符和无效 UTF-8 用例。 |
-| `Member.ServerLine` | [`Member::server_line`](src/member.rs) | `existing-server-line-defaults`、`existing-client-loopback-round-trip`，以及直接格式化零值和越界字段的用例。 |
+| `ParseConfig` | [`parse_config`](../../../../crates/ensemble-config/src/parser.rs) | `existing-parse-sorted-members`、`existing-no-dynamic-config`，以及版本、排序和缺失字段边界。 |
+| `parseMember` | [`parse_member`](../../../../crates/ensemble-config/src/parser.rs)，由 `parse_config` 调用 | 四种 `existing-*` 畸形成员及重复成员用例，另有角色、端口、IPv6、控制字符和无效 UTF-8 用例。 |
+| `Member.ServerLine` | [`Member::server_line`](../../../../crates/ensemble-config/src/member.rs) | `existing-server-line-defaults`、`existing-client-loopback-round-trip`，以及直接格式化零值和越界字段的用例。 |
 
 输入、原文、主机和成员行均保留字节。源解析器接受任意非空服务器 host，但对 quorum 地址结构、显式端口和角色单独校验。成员格式化只对零值应用默认，保留负端口和任意非空角色的输出行为。IPv4 映射 IPv6 通配地址沿用 Go 的空 client host 语义。错误诊断保留 Go `%q` 转义和 Unicode 17.0 的可打印字符范围，Rust 错误类型还保留发生错误的具体端口字段。本次未批准任何行为差异。
 

@@ -6,10 +6,10 @@
 
 | Go 入口 | Rust 实现 | 代表用例 |
 | --- | --- | --- |
-| `RenderZooCfg` | [`render_zoo_cfg`](src/config.rs) | `testcluster-standard-render`、`tls-auth-transactionlog-json`、`explicit-false-and-zero`、`purge-*`、`whitelist-*`、`forbidden-*` |
-| `RenderDynamicSeed`、`SeedMembers` | [`render_dynamic_seed` 和 `seed_members`](src/config.rs) | `seed-unsorted`、`seed-empty`、`seed-raw-bytes-ipv6`、`nondefault-domain` |
-| `RenderLogback`、`ConfigHash` | [`render_logback` 和 `config_hash`](src/config.rs) | `json-default-info`、`unsupported-log-format-falls-back`、`hash-*` |
-| `Build` 的配置 ConfigMap 子集、`StaticConfigMap` | [`render_config_maps` 和 `static_config_map`](src/config_maps.rs) | `maps-default`、`maps-recovery`、`maps-raw-byte-json`、`maps-auth-tls-json`、`maps-jvm-*` |
+| `RenderZooCfg` | [`render_zoo_cfg`](../../../../crates/zk-build/src/config.rs) | `testcluster-standard-render`、`tls-auth-transactionlog-json`、`explicit-false-and-zero`、`purge-*`、`whitelist-*`、`forbidden-*` |
+| `RenderDynamicSeed`、`SeedMembers` | [`render_dynamic_seed` 和 `seed_members`](../../../../crates/zk-build/src/config.rs) | `seed-unsorted`、`seed-empty`、`seed-raw-bytes-ipv6`、`nondefault-domain` |
+| `RenderLogback`、`ConfigHash` | [`render_logback` 和 `config_hash`](../../../../crates/zk-build/src/config.rs) | `json-default-info`、`unsupported-log-format-falls-back`、`hash-*` |
+| `Build` 的配置 ConfigMap 子集、`StaticConfigMap` | [`render_config_maps` 和 `static_config_map`](../../../../crates/zk-build/src/config_maps.rs) | `maps-default`、`maps-recovery`、`maps-raw-byte-json`、`maps-auth-tls-json`、`maps-jvm-*` |
 
 静态哈希取 `zoo.cfg`、一个 NUL 字节和 `logback.xml` 拼接后的 SHA-256 前 16 个十六进制字符。动态成员 seed 单独放在可修改的 ConfigMap。恢复标记的变化也只进入动态 ConfigMap。静态 ConfigMap 带 `immutable: true`，名称包含静态哈希。现有控制器把两个对象各自提交给 API server，并在保留运行修订时复核静态配置哈希。[Go 配置渲染](https://github.com/zookeeper-operator/zookeeper-operator/blob/72c79f06072c5118c3dc8f4135f995c7ebede824/internal/build/config.go#L224-L298) · [Go ConfigMap 组装](https://github.com/zookeeper-operator/zookeeper-operator/blob/72c79f06072c5118c3dc8f4135f995c7ebede824/internal/build/resources.go#L65-L109) · [运行配置哈希核对](https://github.com/zookeeper-operator/zookeeper-operator/blob/72c79f06072c5118c3dc8f4135f995c7ebede824/internal/controller/cluster_controller.go#L515-L529)
 
@@ -27,15 +27,15 @@ bash migration/scripts/differential-test.sh compare-config
 
 ## Kubernetes 资源渲染
 
-[`build_resources`](src/resources.rs) 接收 CR、种子成员、计划副本数、观察到的 PDB 下限和外部地址或认证输入，调用已有配置渲染后组装完整资源。StatefulSet、Service、PDB 和 ConfigMap 使用 Kubernetes 类型。资源组序列化保留 Go 的嵌入式 PVC 模板和空字段语义。选择器与 PVC 模板标签在镜像版本改变时保持稳定，版本标签会进入 Pod 模板。[固定 Go 组装入口](https://github.com/zookeeper-operator/zookeeper-operator/blob/72c79f06072c5118c3dc8f4135f995c7ebede824/internal/build/resources.go#L24-L95) · [固定标签逻辑](https://github.com/zookeeper-operator/zookeeper-operator/blob/72c79f06072c5118c3dc8f4135f995c7ebede824/internal/build/labels.go#L9-L44)
+[`build_resources`](../../../../crates/zk-build/src/resources.rs) 接收 CR、种子成员、计划副本数、观察到的 PDB 下限和外部地址或认证输入，调用已有配置渲染后组装完整资源。StatefulSet、Service、PDB 和 ConfigMap 使用 Kubernetes 类型。资源组序列化保留 Go 的嵌入式 PVC 模板和空字段语义。选择器与 PVC 模板标签在镜像版本改变时保持稳定，版本标签会进入 Pod 模板。[固定 Go 组装入口](https://github.com/zookeeper-operator/zookeeper-operator/blob/72c79f06072c5118c3dc8f4135f995c7ebede824/internal/build/resources.go#L24-L95) · [固定标签逻辑](https://github.com/zookeeper-operator/zookeeper-operator/blob/72c79f06072c5118c3dc8f4135f995c7ebede824/internal/build/labels.go#L9-L44)
 
 | Go 入口 | Rust 实现 | 关键样本 |
 | --- | --- | --- |
-| `BuildStatefulSet`、`storageVolumes`、`probes` | [StatefulSet、探针及存储](src/stateful_set.rs)、[初始化脚本](src/bootstrap.sh) | `admitted-defaults`、`dual-pvc`、`dual-ephemeral-no-discovery`、`stopped-recovery`、`scheduling-and-metadata` |
-| `configureClientAuth`、`configureClientTLS` | [Secret 挂载、探针及轮转注解](src/stateful_set.rs) | `tls-only`、`sasl-only`、`tls-sasl-load-balancer`、`missing-managed-jaas` |
-| `revisionHash`、`jvmFlags` | [Go 字段序与字符串转义](src/revision.rs)、[Quantity.Value](../zk-api/src/quantity.rs) | `revision-*`、`heap-*`、`explicit-empty-options` |
-| Service、`PodDisruptionBudget` | [Service 端口与 PDB](src/resources.rs) | `dual-ephemeral-no-discovery`、`tls-sasl-load-balancer`、`pdb-*` |
-| `discoveryConfigMap`、`LoadBalancerClientEndpoints` | [发现数据、哈希与地址格式化](src/resources.rs) | `discovery-raw-seed`、`discovery-empty-seed`、`lb-*` |
+| `BuildStatefulSet`、`storageVolumes`、`probes` | [StatefulSet、探针及存储](../../../../crates/zk-build/src/stateful_set.rs)、[初始化脚本](../../../../crates/zk-build/src/bootstrap.sh) | `admitted-defaults`、`dual-pvc`、`dual-ephemeral-no-discovery`、`stopped-recovery`、`scheduling-and-metadata` |
+| `configureClientAuth`、`configureClientTLS` | [Secret 挂载、探针及轮转注解](../../../../crates/zk-build/src/stateful_set.rs) | `tls-only`、`sasl-only`、`tls-sasl-load-balancer`、`missing-managed-jaas` |
+| `revisionHash`、`jvmFlags` | [Go 字段序与字符串转义](../../../../crates/zk-build/src/revision.rs)、[Quantity.Value](../../../../crates/zk-api/src/quantity.rs) | `revision-*`、`heap-*`、`explicit-empty-options` |
+| Service、`PodDisruptionBudget` | [Service 端口与 PDB](../../../../crates/zk-build/src/resources.rs) | `dual-ephemeral-no-discovery`、`tls-sasl-load-balancer`、`pdb-*` |
+| `discoveryConfigMap`、`LoadBalancerClientEndpoints` | [发现数据、哈希与地址格式化](../../../../crates/zk-build/src/resources.rs) | `discovery-raw-seed`、`discovery-empty-seed`、`lb-*` |
 
 **源码核对与进程差分。** Pod 模板结构匹配时，字段顺序或 HTML 字符转义仍足以改变修订哈希。Go 从去掉修订注解的模板计算 SHA-256。成员 seed、恢复标记和计划副本数在模板之外变化，因此 `revision-membership-only` 与 `revision-base` 的修订一致。静态配置、镜像、JAAS 管理员摘要或 TLS CA 摘要变化时，相应样本的修订随之变化。初始化脚本在恢复模式遇到缺失或不含自身 ID 的动态配置时退出，待原有数据和活动配置恢复后才能继续。脚本的字节已对照，脚本在挂载数据卷上的行为属于运行验证。[固定 StatefulSet](https://github.com/zookeeper-operator/zookeeper-operator/blob/72c79f06072c5118c3dc8f4135f995c7ebede824/internal/build/statefulset.go#L50-L116) · [固定修订哈希](https://github.com/zookeeper-operator/zookeeper-operator/blob/72c79f06072c5118c3dc8f4135f995c7ebede824/internal/build/statefulset.go#L379-L387)
 
