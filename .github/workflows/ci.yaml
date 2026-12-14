@@ -36,25 +36,29 @@ jobs:
     timeout-minutes: 50
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: tests/go.mod
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.96.0
-      - name: Install kind and kubectl
+          targets: x86_64-unknown-linux-musl
+      - run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - &cluster-tools
+        name: Install kind and kubectl
         run: |
-          go install sigs.k8s.io/kind@v0.31.0
           mkdir -p "$HOME/.local/bin"
-          curl -fsSLo "$HOME/.local/bin/kubectl" https://dl.k8s.io/release/v1.35.0/bin/linux/amd64/kubectl
-          chmod +x "$HOME/.local/bin/kubectl"
+          cd "$HOME/.local/bin"
+          curl -fsSLo kind https://kind.sigs.k8s.io/dl/v0.31.0/kind-linux-amd64
+          echo 'eb244cbafcc157dff60cf68693c14c9a75c4e6e6fedaf9cd71c58117cb93e3fa  kind' | sha256sum -c -
+          curl -fsSLo kubectl https://dl.k8s.io/release/v1.35.0/bin/linux/amd64/kubectl
+          echo 'a2e984a18a0c063279d692533031c1eff93a262afcc0afdc517375432d060989  kubectl' | sha256sum -c -
+          chmod +x kind kubectl
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
       - name: Build certtool
         run: |
           cargo build --locked --release -p zk-pki --bin certtool
           echo "ZK_E2E_CERTTOOL=$PWD/target/release/certtool" >> "$GITHUB_ENV"
       - name: Rust lifecycle
+        env:
+          ZK_PROBE_TARGET: x86_64-unknown-linux-musl
         run: make test-e2e
 
   helm:
@@ -62,23 +66,13 @@ jobs:
     timeout-minutes: 50
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: tests/go.mod
       - uses: azure/setup-helm@v4
         with:
           version: v3.19.0
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.96.0
-      - name: Install kind and kubectl
-        run: |
-          go install sigs.k8s.io/kind@v0.31.0
-          mkdir -p "$HOME/.local/bin"
-          curl -fsSLo "$HOME/.local/bin/kubectl" https://dl.k8s.io/release/v1.35.0/bin/linux/amd64/kubectl
-          chmod +x "$HOME/.local/bin/kubectl"
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+      - *cluster-tools
       - name: Chart checks
         run: make test-helm
       - name: Verify packaged image defaults for a fork

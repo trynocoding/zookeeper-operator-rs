@@ -39,12 +39,12 @@ make docker-build   # 默认 zookeeper-operator:dev，与 config/manager 的镜�
 ```sh
 make test           # cargo test --workspace --locked
 make golden         # 冻结 JSONL fixture 与 Rust 输出比对
-make test-e2e       # kind 生命周期测试（需要 Docker、kind、kubectl、Go）
+make test-e2e       # kind 生命周期测试（Linux、Docker、kind、kubectl、OpenSSL、curl、jq、GNU timeout）
 make test-helm      # Helm lint + 渲染一致性
 make test-e2e-helm   # kind 上的 Helm/PKI 生命周期
 ```
 
-`tests/` 是自包含的 Go 测试模块，只用于测试 Kubernetes 和 ZooKeeper，不 import 任何 Go 产品代码。产品构建和发布不依赖 Go。CI 在公开仓库的 4 vCPU/16 GB runner 上运行完整 20 项 E2E，包括 `zk_production` 的 5 成员场景。
+`tests/` 下的 `zk-tests` 是独立的 Rust workspace 成员，包含 Chart 测试、kind 生命周期测试和集群内探针，不引用 Operator 业务 crate。构建、测试和发布都不需要 Go 工具链。CI 默认运行 21 个 E2E 场景，包括全部 18 个样例、TLS + JAAS、缩容故障恢复和卸载保留数据。
 
 ## 部署
 

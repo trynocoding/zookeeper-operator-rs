@@ -10,7 +10,7 @@ API 是 `zookeeper.operator.io/v1alpha1` 的 `ZookeeperCluster`，短名 `zk`。
 - [实现说明](design/0002-implementation-notes.md)：实现中踩过的坑
 - [三节点安全契约](design/0003-quorum-safety.md)：三节点验证后的行为契约
 
-产品构建要求 Rust 1.96.0（由 `rust-toolchain.toml` 固定）；Go 1.27.4 只用于 `tests/` 里的 E2E 和 Chart 测试模块，不进入产品镜像和发布流水线。CRD 不使用 CEL；Chart 要求 Kubernetes 1.34+，完整生命周期回归在 kind v1.35.0 上用 ZooKeeper 3.9.7 执行（`ZK_TAG=3.8.4` 覆盖 3.8.x）。历史 Go 基线的对照证据见 [docs/parity](parity/PARITY-CONTRACT.md)。
+构建和测试使用 Rust 1.96.0（由 `rust-toolchain.toml` 固定），不需要 Go 工具链。CRD 不使用 CEL；Chart 要求 Kubernetes 1.34+，完整生命周期回归在 kind v1.35.0 上用 ZooKeeper 3.9.7 执行（`ZK_TAG=3.8.4` 覆盖 3.8.x）。历史 Go 基线的对照证据见 [docs/parity](parity/PARITY-CONTRACT.md)。
 
 ## 功能
 
@@ -336,7 +336,6 @@ kubectl create --dry-run=server -f config/samples/zk_v1alpha1_zookeepercluster.y
 
 - Rust 1.96.0（`rust-toolchain.toml` 固定，rustup 自动安装）
 - Docker（构建镜像；E2E 还需要 kind、kubectl、OpenSSL、curl）
-- Go 1.27.4（仅 `tests/` 测试模块需要，版本由 `tests/go.mod` 指定）
 - Kubernetes 1.34+ 集群和 `kubectl`
 - Helm 3.19（Chart 测试和 Helm 安装路径）
 
@@ -653,10 +652,14 @@ spec:
 make lint           # cargo fmt --check + clippy -D warnings
 make test           # Rust workspace 单元/性质测试
 make golden         # 冻结 JSONL fixture 回放（338 例，Rust oracle）
-make test-helm      # Helm lint + Chart 渲染一致性（Go 测试模块）
+make test-helm      # Helm lint + Chart 渲染一致性（zk-tests）
 ```
 
-`make test-e2e` 在 Linux 上需要 Docker、kind、kubectl、OpenSSL、curl 和 Go（仅测试模块）。脚本用独立 kubeconfig 部署到临时三节点 kind 集群，再运行 [`tests/e2e/`](../tests/e2e/) 下的 Ginkgo/Gomega 套件。CI 默认运行完整套件；`make test` 不启动 kind。
+`make test-e2e` 在 Linux 上需要 Docker、kind、kubectl、OpenSSL、curl、jq 和 GNU timeout。脚本用独立 kubeconfig 部署到临时三节点 kind 集群，再串行运行 [`tests/e2e/`](../tests/e2e/) 下的 Rust 黑盒测试。CI 默认运行全部 21 个场景；`make test` 只检查样例覆盖和本地逻辑，不启动 kind。`E2E_LABEL_FILTER` 支持样例名、标签以及 `!`、`&&`、`||`，未匹配任何场景时测试失败。默认按固定顺序运行；设置 `ZK_E2E_SEED` 为非负整数，可打乱顺序并用相同的种子复现。
+
+套件运行限时 30 分钟，包含初始化和场景清理。超时后停止执行，保留时间收集诊断信息。外层 GNU timeout 在 36 分钟时终止测试进程，脚本随后清理临时集群。
+
+探针默认使用 Cargo 配置的目标，未配置时使用本机 Rust 目标。若宿主机 glibc 比 ZooKeeper 镜像新，可像 CI 一样安装 `musl-tools`、执行 `rustup target add x86_64-unknown-linux-musl`，然后运行 `ZK_PROBE_TARGET=x86_64-unknown-linux-musl make test-e2e`（Linux x86-64）。
 
 ```bash
 make test-e2e                         # 全部示例（含认证镜像仓库）
